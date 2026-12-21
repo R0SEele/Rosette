@@ -56,7 +56,10 @@ def normalize(data):
                 family in TYPES[kind]["options"],"工程类型与系列不匹配，请重新选择")
         model=text(row.get("model",""),120,True)
         unit=dict(kind=kind,family=family,model=model)
-        require(unit not in modules,"有重复模块，请填写不同型号或名称")
+        require(not any(all(m[k]==v for k,v in unit.items()) for m in modules),"有重复模块，请填写不同型号或名称")
+        for key in ("route","tool"):
+            value=text(row.get(key,""),100,True)
+            if value:unit[key]=value
         modules.append(unit)
     if len(modules)>1 and any(m["kind"]=="general" for m in modules):
         require(data.get("modules") is None,"请先为通用工程选择具体类型，再添加其他模块")
@@ -65,7 +68,7 @@ def normalize(data):
     return modules
 
 def describe(data):
-    return [dict(type=TYPES[m["kind"]]["name"],direction=FAMILIES[m["family"]],model=m["model"])
+    return [dict(type=TYPES[m["kind"]]["name"],direction=FAMILIES[m["family"]],model=m["model"],route=m.get("route",""),tool=m.get("tool",""))
             for m in modules_for(data)]
 
 def tool_kinds(tool):

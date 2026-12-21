@@ -1,6 +1,6 @@
 """Small, persistent project scheduler. Every state transition takes the same lock."""
 import copy, io, json, os, re, secrets, threading, time, zipfile
-import skillhub
+import skillhub, design
 from pathlib import Path
 import runner
 from team import node, require, text, validate_plan, validate_work, validate_review, WORKERS, ROLES
@@ -28,6 +28,8 @@ def draft(data):
     require(mode in ("auto","manual") and (mode!="manual" or len(roles)<=6),"手动团队最多选择 6 个专业岗位")
     return dict(id=secrets.token_hex(8),title=title,goal=goal,roles=roles,rules=rules,limit=limit,materials=text(data.get("materials",""),16000,True),
                 workspace=data.get("workspace",""),mode=mode,board=text(data.get("board",""),120,True),platform=data.get("platform",""),secondary=data.get("secondary",[]),modules=data.get("modules",[]),references=data.get("references",[]),tools=data.get("tools",{}),
+                template=data.get("template",design.BUILTINS["delivery"]),tool_status=data.get("tool_status",[]),
+                questions=[],decisions=[],incidents=[],rounds=0,
                 skill_auto=bool(data.get("skill_auto",True)),skill_choices={},skill_installed={},
                 created=now(),updated=now(),status="planning",contract="",acceptance="",rev=0,events=[],nodes=[lead])
 
@@ -92,6 +94,7 @@ class Engine:
                 for k in ("skill_choices","skill_auto","skill_installed"):
                     if k in candidate:p[k]=candidate[k]
                 if not dispatch:p.pop("undo_remove",None)
+                if not result.get("ok",False):design.record(p,"lead","技能准备",result["message"])
                 log(p,"",result["message"])
                 self.save(p)
                 result["rev"]=p["rev"]
@@ -164,7 +167,7 @@ class Engine:
                 require(type(previous) is int,"没有可撤销的删除")
                 restored=self.store.read_snapshot(pid,"remove",previous) if self.store else json.loads((self.root/pid/f"before-delete-{previous}.json").read_text("utf8"))
                 require(restored["id"]==pid and restored["rev"]==previous,"无法核对删除前版本")
-                restored.update(rev=p["rev"],events=p["events"])
+                restored.update(rev=p["rev"],events=p["events"],incidents=p.get("incidents",[]))
                 log(restored,"","已撤销删除，恢复原任务与审查记录")
                 self.save(restored)
                 self.jobs[pid]=restored
@@ -223,7 +226,16 @@ class Engine:
             p=self.jobs[pid]
             status=p["status"]
             items={n["id"]:n for n in p["nodes"]}
-            if op=="stop":
+            if op=="answer":
+                design.answer(p,data)
+                log(p,"plan","已保存需求答复，架构师继续规划")
+            elif op=="lesson":
+                require(data.get("rev")==p["rev"] and status not in ("working","planning","stopping"),"请等待任务结束或刷新项目")
+                case=next((c for c in p.get("incidents",[]) if c["id"]==data["task"]),None)
+                require(case,"没有找到该记录")
+                case["rule"]=text(data["note"],500,True)
+                log(p,"","已保存经验规则" if case["rule"] else "已停用经验规则")
+            elif op=="stop":
                 require(status in ("working","planning"),"当前没有运行中的任务")
                 p["status"]="stopping"
                 for (project,_),event in self.active.items():
@@ -272,6 +284,7 @@ class Engine:
                             n["previous"]=n["result"]
                             n["note"]=note
                         n.update(state="pending",result=None,started=None,finished=None)
+                design.record(p,items[key]["role"],"人工退回 · "+key,note)
                 p["status"]="working"
                 log(p,key,"退回修改，将重新执行依赖此任务的工作与审查")
             elif op=="accept":
@@ -342,8 +355,12 @@ class Engine:
             with self.lock:
                 ctx=copy.deepcopy(p)
                 unit=copy.deepcopy(n)
+                ctx["lessons"]=design.lessons(self.jobs.values(),p,n["role"])
             out=self.execute(ctx,unit,notify,token)
-            if key=="plan":
+            queries=design.questions(out) if key=="plan" else []
+            if queries:
+                require(ctx.get("rounds",0)<2 and out.get("tasks")==[],"追问与分工不能同时提交，或超出两轮追问")
+            elif key=="plan":
                 if ctx.get("workspace"):
                     for task in out["tasks"]:
                         prefix=task["role"]+"/"
@@ -366,7 +383,12 @@ class Engine:
                 log(p,key,"已停止，未采用本次未完成的结果")
             elif failure:
                 n.update(state="failed",error=failure)
+                design.record(p,n["role"],"任务失败 · "+key,failure)
                 log(p,key,"失败 · "+failure)
+            elif queries:
+                n["state"]="clarifying"
+                p.update(status="clarifying",questions=queries,rounds=p.get("rounds",0)+1)
+                log(p,key,f"架构师有 {len(queries)} 个问题，等待你补充需求")
             else:
                 n["state"]="done"
                 n.pop("previous",None)
@@ -380,6 +402,9 @@ class Engine:
                 elif key=="review":
                     n["result"]=value
                     p["status"]="ready" if value["passed"] else "changes"
+                    for issue in value["issues"]:
+                        owner=next(x["role"] for x in p["nodes"] if x["id"]==issue["task"])
+                        design.record(p,owner,"审查退回 · "+issue["task"],issue["reason"],issue["fix"])
                     log(p,key,"静态审查通过，等待验收" if value["passed"] else "发现阻塞问题，需退回修改")
                     if p.get("workspace"):
                         from integrations import publish
@@ -388,6 +413,7 @@ class Engine:
                             log(p,key,"本轮文件已按模块写入工作区")
                         except (OSError,ValueError) as err:
                             p.pop("delivery",None)
+                            design.record(p,"lead","写入交付",str(err))
                             log(p,key,"写入工作区失败，可重新保存 · "+str(err)[:150])
                 else:
                     n["result"]=value
@@ -410,19 +436,8 @@ class Engine:
         require(p["status"] in ("ready","done","changes"),"请等待审查完成后再导出")
         data=io.BytesIO()
         with zipfile.ZipFile(data,mode="w",compression=zipfile.ZIP_DEFLATED) as z:
-            lines=["# "+p["title"],p["goal"],"## 接口约定",p["contract"],"## 验收要求",p["acceptance"]]
-            if p.get("removed_scope"):lines.extend(["## 本轮移除的任务","、".join(p["removed_scope"])])
-            for n in p["nodes"][1:]:
-                r=n["result"]
-                lines.extend(["## "+n["title"],ROLES[n["role"]][0],r["summary"]])
-                if n["id"]=="review":
-                    lines.append("静态审查通过" if r["passed"] else "草稿，需修改")
-                    lines.extend(i["task"]+" "+i["reason"]+" "+i["fix"] for i in r["issues"])
-                    lines.append("仍需验证\n"+r["pending"])
-                else:
-                    if n.get("used_skills"):lines.append("岗位技能　"+"、".join(n["used_skills"]))
-                    lines.extend([", ".join(n["paths"]),r["verification"],r["risks"]])
-                    for f in r["files"]:
-                        z.writestr("deliverables/"+f["path"],f["content"].encode("utf-8"))
-            z.writestr("REPORT.md","\n\n".join(lines).encode("utf-8"))
+            for n in p["nodes"][1:-1]:
+                for f in n["result"]["files"]:
+                    z.writestr("deliverables/"+f["path"],f["content"].encode("utf-8"))
+            z.writestr("REPORT.md",design.report(p).encode("utf-8"))
         return data.getvalue()

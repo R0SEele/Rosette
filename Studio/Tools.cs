@@ -70,7 +70,7 @@ public partial class Shell {
             "添加",()=>UpdateTools(new{native,name=name.Text,role=role.Key(),platform=area.Key(),ext=ext.Text}));
     }
     void UpdateTools(object args)=>Run(async()=>{
-        meta=await engine.Call("tools",args);Dismiss();Render();Notice("软件列表已更新。");
+        meta=await engine.Call("tools",args);Dismiss();await Refresh();Notice("软件列表已更新。");
     });
     void Launch(string key,string native=null)=>Run(async()=>{
         var r=await engine.Call("open",new{key,native,root=workspace});Dismiss();Notice(r.S("message"));

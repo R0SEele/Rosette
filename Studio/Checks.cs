@@ -48,6 +48,26 @@ public partial class Shell {
         Expect(Scheduler.Select(queue,0).Select(x=>x.task).SequenceEqual(["1","4","2"]),"rotation or dependency failure");
         queue[0]["limit"]=1;
         Expect(Scheduler.Select(queue,1).Select(x=>x.task).SequenceEqual(["4","1"]),"project concurrency failure");
+        Expect(ParseRelease(JsonNode.Parse("""{"tag_name":"v1.1"}"""))==null,"same version offered");
+        var release=JsonNode.Parse("""{"tag_name":"v1.2","assets":[{"name":"Rosette-Setup.exe","size":101}]}""");
+        release["assets"][0]["browser_download_url"]=Repo+"/releases/download/v1.2/Rosette-Setup.exe";
+        try{ParseRelease(release);throw new Exception("missing digest accepted");}catch(InvalidDataException){}
+        release["assets"][0]["digest"]="sha256:"+new string('a',64);
+        Expect(ParseRelease(release).Size==101,"release not detected");
+        var migrated=Path.Combine(test,"migrated");
+        var old=Path.Combine(test,"old");
+        Directory.CreateDirectory(old);
+        File.Copy(Path.Combine(DataFolder,"Rosette.sqlite3"),Path.Combine(old,"Rosette.sqlite3"));
+        CopyLegacy(old,migrated);
+        Expect(File.Exists(Path.Combine(migrated,"Rosette.sqlite3")),"migration failed");
+        try{CopyLegacy(DataFolder,migrated);throw new Exception("overwrote existing data");}catch(IOException){}
+        var first=ChooseMigration();
+        await Snap("migration");
+        await ClickTest("全新使用");Expect(await first,"startup choice lost");
+        Welcome();await Snap("welcome");await ClickTest("完成设置");
+        Go("templates");EditTemplate("","评审纪要","# {{项目名称}}\\n\\n{{实现路线}}");
+        await ClickTest("保存模板");ToastHost.Visibility=Visibility.Collapsed;await Snap("templates");
+        Expect(meta.Map("templates").Count()==5,"template not saved");Go("home");
         await Snap("home");
         var editor=goalBox;
         editor.Text="保留输入";editor.CaretIndex=2;
@@ -77,13 +97,16 @@ public partial class Shell {
         draftRoot=dir;idea="开发一套数据采集系统，完成采集板、固件、上位机与验证工具。";
         Create("circuit");await ClickTest("添加模块");UpdateLayout();
         var options=Descendants<ComboBox>(Sheet).ToList();
-        Expect(options[2].Key()=="apps","additional module");
-        options[2].SelectedIndex=1;UpdateLayout();
-        var families=Descendants<ComboBox>(Sheet).Skip(3).First();
+        Expect(options[3].Key()=="apps","additional module");
+        options[3].SelectedIndex=1;UpdateLayout();
+        var families=Descendants<ComboBox>(Sheet).Skip(4).First();
         families.SelectedIndex=1;Expect(families.Key()=="stm32","incorrect module");
         await ClickTest("添加模块");UpdateLayout();
         var boxes=Descendants<TextBox>(Sheet).ToArray();boxes[0].Text="多通道采集系统";
-        await Snap("create");
+        var route=Descendants<ComboBox>(Sheet).ElementAt(5);
+        route.SelectedIndex=2;
+        Expect(Descendants<TextBox>(Sheet).Any(x=>x.Text=="FreeRTOS"),"route picker");
+        ToastHost.Visibility=Visibility.Collapsed;await Snap("create");
         SetPalette(true);await Snap("create-dark");SetPalette(false);
         await ClickTest("开始规划");
         await AwaitState("approval");
@@ -127,7 +150,12 @@ public partial class Shell {
         selected="review";Render();await Snap("ready");
         Act("revise","T2","检查采集异常");await IdleTest();await AwaitState("ready");
         Expect(nodes[1].I("attempt")==1&&nodes[2].I("attempt")==2&&nodes[3].I("attempt")==1&&nodes[4].I("attempt")==2&&nodes[5].I("attempt")==2,"revision scope");
-        Act("accept");await IdleTest();
+        Go("lessons");
+        Lesson(project.A("incidents").Single());UpdateLayout();
+        Descendants<TextBox>(Sheet).Single().Text="核对采样异常时的缓冲区处理。";
+        await ClickTest("保存经验");ToastHost.Visibility=Visibility.Collapsed;await Snap("lessons");
+        Expect(project.A("incidents")[0].S("rule")!="","lesson not kept");
+        Go("flow");Act("accept");await IdleTest();
         Expect(project.S("status")=="done","accept");
         Overview();await ClickTest("复制项目配置");UpdateLayout();
         Expect(Descendants<TextBox>(Sheet).Any(t=>t.Text==project.S("goal")),"clone goal");
@@ -153,7 +181,16 @@ public partial class Shell {
         Act("restore",item:trash[0]);await IdleTest();Expect(project!=null&&trash.Count==0,"restore");
         Act("trash");await IdleTest();Act("purge",item:trash[0]);await IdleTest();
         Expect(trash.Count==0&&projects.Count==0&&Directory.Exists(Path.Combine(dir,"Deliveries")),"purge");
-        File.WriteAllText(Path.Combine(test,"passed.txt"),"WPF, themes, preferences, editor, scroll, graph reuse, scheduler, skills, approval, handoffs, review, revision, export, restore, purge OK");
+        Go("home");idea="想做一台便携式采集仪";Create("mcu");
+        await ClickTest("开始规划");await AwaitState("clarifying");
+        Expect(nodes.Count==1,"premature dispatch");
+        Clarify();await Snap("clarify");
+        await ClickTest("FreeRTOS");
+        Descendants<TextBox>(Sheet).Last().Text="1 kHz，误差低于 1%。";
+        await ClickTest("提交答复");await AwaitState("approval");
+        Expect(project.A("decisions").Count==2&&nodes.Skip(1).All(n=>n.I("attempt")==0),"answer or approval lost");
+        Overview();await Snap("decisions");Dismiss();
+        File.WriteAllText(Path.Combine(test,"passed.txt"),"Migration, updates, welcome, templates, lessons, clarification, routes, WPF, themes, preferences, editor, scroll, graph reuse, scheduler, skills, approval, handoffs, review, revision, export, restore, purge OK");
         Close();
     }
 }

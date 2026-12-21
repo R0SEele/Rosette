@@ -28,11 +28,11 @@ public partial class Shell:Window{
     double uiScale=1;
     static readonly FontFamily SystemFace=new("Segoe UI, Microsoft YaHei UI, Microsoft YaHei");
     static readonly FontFamily NotoFace=new("Segoe UI, Noto Sans SC, Microsoft YaHei UI");
-    string preferences=>Path.Combine(test??Path.Combine(root,"data"),"display.json");
+    string preferences=>Path.Combine(test??DataFolder,"display.json");
     static readonly (string id,string icon,string label)[] tabs=[
         ("home","house","项目首页"),("flow","workflow","协作画布"),("files","files","交付文件"),("log","history","运行记录"),("skills","puzzle","项目技能"),
-        ("people","users-round","专业团队"),("tools","layers-3","软件支持"),("devices","cable","设备连接"),("space","folder-open","产品工作区"),("trash","trash-2","回收站")];
-    static string State(string s)=>s switch{"planning"=>"规划中","approval"=>"待确认方案","working"=>"执行中","ready"=>"待验收","done"=>"已完成","active"=>"进行中","paused"=>"已暂停","stopping"=>"停止中","changes"=>"待修改","failed"=>"需处理",_=>"等待中"};
+        ("lessons","book-open","项目复盘"),("people","users-round","专业团队"),("templates","file-text","文档模板"),("tools","layers-3","软件支持"),("devices","cable","设备连接"),("space","folder-open","产品工作区"),("trash","trash-2","回收站")];
+    static string State(string s)=>s switch{"clarifying"=>"待答复","planning"=>"规划中","approval"=>"待确认方案","working"=>"执行中","ready"=>"待验收","done"=>"已完成","active"=>"进行中","paused"=>"已暂停","stopping"=>"停止中","changes"=>"待修改","failed"=>"需处理",_=>"等待中"};
     string Role(string id)=>meta?["roles"]?[id]?[0].S()??id;
     string RoleIcon(string id)=>meta?["roles"]?[id]?[1].S()??"users-round";
     bool Modal=>Shade.Visibility==Visibility.Visible;
@@ -75,7 +75,11 @@ public partial class Shell:Window{
         Closing+=ClosingApp;
         Loaded+=async (_,_)=>{
             try{
-                engine=new EngineClient(root,test==null?null:Path.Combine(test,"state"));
+                if(test==null&&Installed&&!Directory.Exists(DataFolder)){
+                    if(!await ChooseMigration())return;
+                    ReadDisplay();SetPalette(dark);UpdateThemeButton();FontFamily=yahei?SystemFace:NotoFace;
+                }
+                engine=new EngineClient(root,DataFolder,test!=null);
                 LayoutForSize();
                 meta=await engine.Call("info");
                 await Refresh(true);
@@ -83,7 +87,11 @@ public partial class Shell:Window{
                 planner.Fault+=msg=>Dispatcher.BeginInvoke(()=>Notice("调度已暂停。"+msg));
                 planning=planner.Run(stop.Token);
                 if(test!=null)await Test();
-                else ticker.Start();
+                else{
+                    ticker.Start();
+                    if(!File.Exists(WelcomeMarker))Welcome();
+                    else if(File.Exists(AutoMarker))_=CheckUpdates(false);
+                }
             }catch(Exception ex){if(test!=null)Fail(ex);else Body.Content=Empty("无法启动执行服务",ex.Message).Gap(30,30,30,30);}
         };
     }
@@ -109,6 +117,7 @@ public partial class Shell:Window{
         e.Cancel=true;
         if(closing)return;
         if(busy){Notice("请等当前操作完成后退出。");return;}
+        if(migrationChoice!=null){migrationChoice.TrySetResult(false);return;}
         closing=true;
         try{
             if(engine?.Connected==true&&test==null){
@@ -150,7 +159,8 @@ public partial class Shell:Window{
         if(page=="flow"){
             if(SamePlan(before))UpdateFlow(before);
             else Render();
-        }else if(page=="log")AppendHistory(before);
+        }else if(page=="lessons"&&(before.A("incidents").Count!=project.A("incidents").Count||before.S("status")!=project.S("status")))RefreshPage(Lessons());
+        else if(page=="log")AppendHistory(before);
         else if(page=="files"&&(!SamePlan(before)||before.S("status")!=project.S("status")||
             before.A("nodes").Zip(nodes).Any(pair=>pair.First.S("state")!=pair.Second.S("state"))))RefreshPage(Files());
         else if(page=="skills"&&(!SamePlan(before)||before.S("status")!=project.S("status")))RefreshPage(Skills());
@@ -211,9 +221,9 @@ public partial class Shell:Window{
         if(page=="home")HeaderButtons.Put(Btn("显示设置",Settings,"sliders-horizontal","bare"));
         else if(page!="flow"&&project!=null)HeaderButtons.Put(Btn("回到画布",()=>Go("flow"),"workflow","bare"));
         UIElement main=page switch{
-            "home"=>Home(),"people"=>People(),"space"=>Space(),"tools"=>Tools(),"devices"=>Devices(),"trash"=>Bin(),
+            "home"=>Home(),"templates"=>Templates(),"people"=>People(),"space"=>Space(),"tools"=>Tools(),"devices"=>Devices(),"trash"=>Bin(),
             _ when project==null=>Empty("还没有项目","新建项目后，这里会显示对应的"+label+"。"),
-            "flow"=>Flow(),"files"=>Files(),"log"=>History(),"skills"=>Skills(),_=>Home()
+            "flow"=>Flow(),"lessons"=>Lessons(),"files"=>Files(),"log"=>History(),"skills"=>Skills(),_=>Home()
         };
         Body.Content=page=="home"||page=="flow"&&project!=null?main:Scroll(Box(main,"Transparent",0).Gap(30,26,30,28));
     }
@@ -225,6 +235,7 @@ public partial class Shell:Window{
     }
     void Dialog(string title,UIElement content,string ok="",Action submit=null,double width=620,string key="check",bool danger=false){
         if(busy&&Modal&&Sheet.Child!=null)Sheet.Child.IsEnabled=true;
+        hide.Stop();ToastHost.Visibility=Visibility.Collapsed;
         Sheet.Width=width;
         var top=V(Row(null,Txt(title,18,Ink,true),Btn("",Dismiss,"x","bare").Hint("关闭")).Gap(24,13,15,12),Rule());
         var bottom=V(Rule(),Row(null,new Grid(),H(Btn(ok==""?"关闭":"取消",Dismiss,"","bare"),ok==""?null:Btn(ok,submit,key,danger?"danger":"primary").Gap(8))).Gap(22,12,22,12));
@@ -239,7 +250,7 @@ public partial class Shell:Window{
             };
         }
     }
-    void Dismiss(){Sheet.Child=null;Shade.Visibility=Visibility.Collapsed;Layout.IsEnabled=true;}
+    void Dismiss(){migrationChoice?.TrySetResult(false);Sheet.Child=null;Shade.Visibility=Visibility.Collapsed;Layout.IsEnabled=true;}
     void Info(string title,string body)=>Dialog(title,Input(body,14,200000,true),width:745);
     void Ask(string title,string text,string ok,Action action,bool danger=false)=>Dialog(title,Txt(text,14,Ink,false,true).Gap(0,10,0,12),ok,action,485,danger?"trash-2":"check",danger);
     string Folder(string initial){
@@ -296,7 +307,8 @@ public partial class Shell:Window{
         var face=Select([("yahei","微软雅黑 UI（推荐）"),("noto","Noto Sans SC")],yahei?"yahei":"noto");
         var theme=Select([("light","浅色"),("dark","深色")],dark?"dark":"light");
         Dialog("显示与运行设置",V(Label("外观模式"),theme,Label("界面缩放"),sizes,Desc("100% 使用系统原生比例。小窗口会自动调整布局。"),Label("中文字体"),face,
-            Rule().Gap(0,22),H(Mark(36),V(Txt("Rosette  ·  墨玫",16,Ink,true),Desc("Windows 桌面版 1.0    /    .NET 10    /    WPF")).Gap(12)).Gap(0,20),
+            Rule().Gap(0,22),H(Mark(36),V(Txt("Rosette  ·  墨玫",16,Ink,true),Desc("Windows 桌面版 1.1    /    .NET 10    /    WPF")).Gap(12)).Gap(0,20),
+            Wrap(Btn("启动向导",Welcome,"compass").Gap(0,10,8),Btn("检查更新",()=>Run(()=>CheckUpdates(true)),"refresh-cw").Gap(0,10)),
             Label("执行环境"),Desc(meta.S("cli")+"\n最多并行 3 个任务，每项最长 20 分钟。工程工具仅在你确认后运行。")),
             "保存",()=>SaveDisplay(theme.Key()=="dark",int.Parse(sizes.Key())/100.0,face.Key()=="yahei"),510);
     }

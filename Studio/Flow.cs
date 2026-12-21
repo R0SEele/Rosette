@@ -25,7 +25,8 @@ public partial class Shell {
         var actions=H();
         void Add(string name,Action fn,string key,string style="normal")=>actions.Put(Btn(name,fn,key,style).Gap(7));
         if(project["undo_remove"]!=null)Add("撤销删除",()=>Act("undo_remove"),"undo-2");
-        if(st=="approval"){
+        if(st=="clarifying")Add("答复架构师",Clarify,"send","primary");
+        else if(st=="approval"){
             Add("重新规划",()=>ReturnTask(true),"refresh-cw");Add("核对方案",Approve,"check","primary");
         }else if(st is "planning" or "working")Add("暂停",()=>Act("stop"),"square");
         else if(st is "paused" or "failed")Add("继续执行",()=>Act("resume"),"play","primary");
@@ -198,6 +199,11 @@ public partial class Shell {
         var p=V(Row(null,Txt("任务详情",12.5,Muted),Ui.Tag(State(st),st=="done")),Txt(n.S("title"),17,Ink,true,true).Gap(0,13,0,8),
             H(Ui.Icon(RoleIcon(n.S("role")),17,Wine),Txt(Role(n.S("role")),13,Wine,true).Gap(7)),Rule().Gap(0,17,0,3));
         void Add(string name,string value){if(value!="")p.Put(Label(name),Desc(value));}
+        if(key=="plan"&&project.S("status")=="clarifying"){
+            p.Put(Label("请补充以下需求"));
+            foreach(var q in project.A("questions"))p.Put(Desc(q.S("question")));
+            p.Put(Btn("答复架构师",Clarify,"send","primary").Gap(0,8,0,10));
+        }
         Add("执行错误",n.S("error"));
         Add("任务说明",n.S("brief"));Add("验收要求",n.S("check"));Add("备注",n.S("note"));
         Add("前置任务",Join(nodes.Where(m=>n.Keys("depends").Contains(m.S("id"))).Select(m=>m.S("title"))));

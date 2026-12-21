@@ -33,6 +33,7 @@ add("vscode","Visual Studio Code","software frontend backend firmware robot fpga
 add("mat","MATLAB / Simulink","simulation robot","","m mlx slx mdl","Matlab*/bin/matlab.exe|MATLAB/*/bin/matlab.exe","仅启动应用。模型和脚本由你在软件内打开。")
 add("py","PyCharm","software robot backend qa","","py ipynb","PyCharm*/bin/pycharm64.exe")
 add("viv","AMD Vivado","fpga","amd7 ultrascale zynq","xpr","Xilinx/Vivado/*/bin/vivado.bat","仅通过已安装的 Vivado 启动器打开软件。")
+add("gowin","GOWIN FPGA Designer · 高云","fpga","gowin","gprj cst sdc v sv vhd","Gowin/Gowin*/IDE/bin/gw_ide.exe|Gowin*/IDE/bin/gw_ide.exe|Gowin/*/IDE/bin/gw_ide.exe|Gowin/IDE/bin/gw_ide.exe","可启动 IDE、传入工程文件和预览工程清单。综合、布局布线和下载请在官方 IDE 内确认。")
 add("td","安路 TD","fpga","anlogic","al","TD*/bin/td.exe")
 add("quartus","Intel Quartus","fpga","cyclone arria","qpf qsf","intelFPGA*/*/quartus/bin64/quartus.exe")
 add("imager","Raspberry Pi Imager","robot firmware","rpi","","Raspberry Pi Ltd/Imager/rpi-imager.exe","仅启动软件，不自动写卡。")
@@ -53,6 +54,7 @@ def discover(custom):
                     if "*" in pattern:
                         candidates.extend(sorted(base.glob(pattern),reverse=True))
                     else:candidates.append(base/pattern)
+            if key=="gowin" and shutil.which("gw_ide.exe"):candidates.append(Path(shutil.which("gw_ide.exe")))
             if key=="ssh" and shutil.which("ssh.exe"):candidates.append(Path(shutil.which("ssh.exe")))
         found=next((f for f in candidates if f.is_file()),None)
         t.pop("paths",None)
@@ -94,7 +96,12 @@ def publish(p):
             file.parent.mkdir(exist_ok=True,parents=True)
             with file.open("x",encoding="utf-8") as dest:dest.write(f["content"])
     report=dict(project=p["title"],platform=p.get("platform"),secondary=p.get("secondary",[]),board=p.get("board"),goal=p["goal"],contract=p["contract"],acceptance=p["acceptance"],review=p["nodes"][-1]["result"],modules=[dict(role=n["role"],files=n["paths"]) for n in p["nodes"] if n["paths"]])
+    import design
     report["modules_config"]=domains.describe(p)
+    report["decisions"]=p.get("decisions",[])
+    report["template"]=p.get("template",{}).get("name","")
+    if p["nodes"][-1].get("id")=="review" and p["nodes"][-1].get("result"):
+        with (out/"REPORT.md").open("x",encoding="utf-8") as dest:dest.write(design.report(p))
     report["skills"]={n["id"]:n["used_skills"] for n in p["nodes"] if "used_skills" in n}
     report["removed_scope"]=p.get("removed_scope",[])
     with (out/".rosette-report.json").open("x",encoding="utf-8") as dest:json.dump(report,dest,ensure_ascii=False,indent=2)
@@ -109,12 +116,19 @@ def read_file(file):
         require(file.stat().st_size<100_000_000,"文件太大，请使用原软件查看")
         with zipfile.ZipFile(file) as z:
             return info+f"归档目录，共 {len(z.filelist)} 项。未解压。\n"+"\n".join(z.namelist()[:180])[:9000]
-    if ext not in "json eprj3 esch2 epcb2 esch epcb ioc uvprojx uvproj cproject project xml v sv vhd md txt h c py cpp hpp dxf csv cir kicad_sch kicad_pcb kicad_pro xpr ino m rs js css html ts qsf qpf".split():
+    if ext not in "json eprj3 esch2 epcb2 esch epcb ioc uvprojx uvproj cproject project xml v sv vhd md txt h c py cpp hpp dxf csv cir kicad_sch kicad_pcb kicad_pro xpr gprj cst sdc vh svh vhdl ino m rs js css html ts qsf qpf".split():
         return info+"二进制或专有格式。请使用对应软件查看。"
     with file.open("rb") as stream: raw=stream.read(2_000_001)
     if b"\x00" in raw[:4096] and not raw.startswith((b"\xff\xfe",b"\xfe\xff")):return info+"二进制格式，请在原软件内打开。"
     try:s=raw.decode("utf-16" if raw[:2] in (b"\xff\xfe",b"\xfe\xff") else "utf-8-sig")
     except UnicodeError:s=raw.decode("gb18030","replace")
+    if ext=="gprj":
+        # A Gowin project can contain a simple DOCTYPE. Only display text, never resolve references.
+        device=re.search(r"<Device\b[^>]{0,600}>[^<]{0,100}",s,re.I)
+        refs=re.findall(r'<File\b[^>]{0,600}?\bpath="([^"]{1,260})"',s,re.I)
+        info+="高云 FPGA 工程 · "+str(len(refs))+" 个文件引用（预览范围）\n"
+        if device:info+=device[0]+"\n"
+        info+="\n".join(refs[:24])+"\n\n"
     if ext=="ioc":
         info+="\n".join(x for x in s.splitlines() if x.startswith(("Mcu.Name=","Mcu.CPN=","Mcu.Package=","ProjectManager.TargetToolchain=")) or ".Signal=" in x)[:2000]+"\n"
     if ext in ("uvprojx","uvproj","xml","project","cproject"):

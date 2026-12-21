@@ -57,7 +57,7 @@ public partial class Shell {
     });
     void ApprovalForm(JsonNode data){
         var editors=new Dictionary<string,TextBox>();
-        var p=V(Label("接口约定"),Desc(project.S("contract")),Label("验收要求"),Desc(project.S("acceptance")));
+        var p=V(DesignSummary(),Label("接口约定"),Desc(project.S("contract")),Label("验收要求"),Desc(project.S("acceptance")));
         var enabled=data.A("items").Where(s=>s.B("enabled")).ToList();
         var summary=Join(enabled.Select(s=>s.S("title")+(s.S("source")=="official"&&s.S("status")=="missing"?"（联网下载）":"")));
         p.Put(Label("本轮技能"),Desc(summary==""?"未选择技能":summary));
@@ -78,8 +78,7 @@ public partial class Shell {
             replan?"重新规划":"退回并执行",()=>{if(reason.Text.Trim()==""){Notice("请填写修改要求。");return;}Act(replan?"replan":"revise",pick.Key(),reason.Text);});
     }
     void Overview(){
-        var p=V(Label("项目目标"),Desc(project.S("goal")),Label("产品工作区"),Mono(workspace),Label("产品模块"));
-        foreach(var m in project.A("modules"))p.Put(Desc(Join([Kind(m.S("kind")),Family(m.S("family")),m.S("model")])));
+        var p=V(Label("项目目标"),Desc(project.S("goal")),Label("产品工作区"),Mono(workspace),DesignSummary());
         foreach(var (k,label) in new[]{("contract","接口约定"),("acceptance","验收要求"),("materials","补充约束")})
             if(project.S(k)!="")p.Put(Label(label),Desc(project.S(k)));
         foreach(var r in project.A("references"))p.Put(Label(r.S("name")),Desc(r.S("body")));
@@ -93,7 +92,9 @@ public partial class Shell {
     FrameworkElement Files(){
         bool ready=project.S("status") is "ready" or "changes" or "done";
         var p=V(PageHead("交付文件",project.S("title"),ready?Btn("导出 ZIP",Export,"file-down","primary"):null));
-        if(ready)p.Put(Row(null,Desc(project.S("delivery")==""?"尚未保存到工作区":project.S("delivery")),
+        if(ready)p.Put(ListItem("file-text","REPORT.md",project["template"].S("name"),Btn("预览报告",()=>Run(async()=>{
+            var r=await engine.Call("preview_report",new{id=pid});Info("交付报告",r.S("body"));
+        }),"file-text")),Row(null,Desc(project.S("delivery")==""?"尚未保存到工作区":project.S("delivery")),
             H(project.S("delivery")==""?null:Btn("打开目录",()=>Reveal(project.S("delivery")),"folder-open"),Btn("另存一份",()=>Run(async()=>{
                 await engine.Call("publish",new{id=pid});await Refresh();Notice("新副本已保存到产品工作区。");
             }),"copy").Gap(8))).Gap(0,0,0,17));

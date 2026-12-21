@@ -1,0 +1,64 @@
+name: Rosette Windows release
+on:
+  push:
+    tags: [v1.1]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+concurrency:
+  group: rosette-v1.1-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.repository == 'R0SEele/Rosette'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/v1.1
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Check engine and publish Windows client
+        id: client
+        run: |
+          Push-Location Engine
+          & .\runtime\python.exe -I -B -m unittest -v
+          if ($LASTEXITCODE) { throw 'Engine tests failed' }
+          Pop-Location
+          .\build.ps1
+      - name: Build portable archive and installer
+        id: pack
+        run: |
+          $tool = Join-Path $env:RUNNER_TEMP 'nsis-3.13\Bin\makensis.exe'
+          $zip = Join-Path $env:RUNNER_TEMP 'nsis.zip'
+          curl.exe -fsSL --retry 3 --max-time 90 "https://downloads.sourceforge.net/project/nsis/NSIS%203/3.13/nsis-3.13.zip" -o $zip
+          if ($LASTEXITCODE -eq 0 -and (Get-FileHash $zip).Hash -eq 'BA63DFFC4410EE89193E1CB5A41989991BD77C61068DA17E3156D136B7B0B3D8') {
+            Expand-Archive -LiteralPath $zip -DestinationPath $env:RUNNER_TEMP
+          } else {
+            choco install nsis -y --no-progress
+            $tool = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+          }
+          if (!(Test-Path $tool)) { throw 'NSIS unavailable' }
+          python Packaging/package.py --nsis $tool
+      - name: Publish and verify all files
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $assets = @('Rosette-Setup.exe','Rosette-v1.1-Windows-x64.zip','SHA256SUMS.txt')
+          $files = $assets | ForEach-Object { (Resolve-Path -LiteralPath (Join-Path dist $_)).Path }
+          gh release create v1.1 @files --verify-tag --title 'Rosette 1.1 · 墨玫' --notes-file docs/v1.1.md
+          if ($LASTEXITCODE) { throw 'Release creation failed' }
+          $release = gh release view v1.1 --json url,assets,isDraft,tagName | ConvertFrom-Json
+          if ($LASTEXITCODE -or $release.isDraft -or $release.tagName -ne 'v1.1') { throw 'Release not published' }
+          foreach ($name in $assets) {
+            $file = $release.assets | Where-Object name -eq $name
+            if (!$file -or $file.state -ne 'uploaded' -or $file.size -ne (Get-Item "dist/$name").Length) { throw "Missing $name" }
+          }
+          Write-Output $release.url
+          Get-Content dist/SHA256SUMS.txt

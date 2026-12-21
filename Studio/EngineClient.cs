@@ -29,7 +29,7 @@ internal sealed class EngineClient : IDisposable {
     readonly Process worker;
     readonly StringBuilder errors=new();
     long seq;
-    public EngineClient(string root,string testFolder=null){
+    public EngineClient(string root,string dataFolder,bool testing){
         root=Path.Combine(root,"Engine");
         var start=new ProcessStartInfo(Path.Combine(root,"runtime","python.exe")){
             WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true,
@@ -37,7 +37,7 @@ internal sealed class EngineClient : IDisposable {
             StandardInputEncoding=new UTF8Encoding(false),StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8
         };
         foreach(var item in new[]{"-I","-B","-u","desktop.py"})start.ArgumentList.Add(item);
-        if(testFolder!=null){start.ArgumentList.Add("--offline-test");start.ArgumentList.Add(testFolder);}
+        start.ArgumentList.Add(testing?"--offline-test":"--data");start.ArgumentList.Add(dataFolder);
         worker=Process.Start(start);
         worker.ErrorDataReceived+=(_,e)=>{if(e.Data!=null&&errors.Length<1200)errors.AppendLine(e.Data);};
         worker.BeginErrorReadLine();

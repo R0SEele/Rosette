@@ -6,7 +6,7 @@ from pathlib import Path
 from engine import Engine,log
 from team import ROLES,WORKERS,text,require
 import runner,devices,integrations as it,skillhub,copy
-import domains
+import domains, design
 
 def snapshot(tools,platform,secondary=None,modules=None):
     def match(t):
@@ -37,10 +37,13 @@ class Desktop:
         temp.write_text(json.dumps(self.config,ensure_ascii=False,indent=2),encoding="utf-8")
         temp.replace(self.file)
 
+    def templates(self):
+        return {**design.BUILTINS,**self.config.get("templates",{})}
+
     def info(self):
         with self.mutex:
             return dict(app="Rosette",roles=ROLES,workers=WORKERS,cli=self.cli,tools=self.tools,platforms=it.groups,
-                        types=domains.TYPES,type_order=list(domains.TYPES),root=self.config["root"],platform=self.config["platform"],
+                        routes=design.ROUTES,templates=self.templates(),fields=design.FIELDS,types=domains.TYPES,type_order=list(domains.TYPES),root=self.config["root"],platform=self.config["platform"],
                         board=self.config["board"],modules=domains.modules_for(self.config),rules=self.config.get("rules",{}))
 
     def request(self,action,d):
@@ -49,6 +52,30 @@ class Desktop:
         qs={k:v[0] for k,v in parse_qs(parsed.query).items()}
         if op=="state":return self.engine.view(qs.get("id"),qs.get("rev"))
         if op=="info":return self.info()
+        if op=="template":
+            with self.mutex:
+                library=self.config.setdefault("templates",{})
+                key=d.get("key")
+                if key:require(key in library,"内置模板请另存为副本")
+                if d.get("remove"):
+                    require(key,"请选择自定义模板")
+                    del library[key]
+                else:
+                    item=design.template(d["name"],d["body"])
+                    require(not any(k!=key and v["name"]==item["name"] for k,v in self.templates().items()),"模板名称重复")
+                    require(key or len(library)<80,"最多保存 80 份自定义模板")
+                    library[key or "user-"+uuid.uuid4().hex]=item
+                self.save()
+                return self.info()
+        if op=="template_read":return dict(body=design.read_template(d["native"]))
+        if op=="rescan_cli":
+            self.cli=runner.version()
+            return self.info()
+        if op=="preview_report":
+            with self.engine.lock:
+                p=self.engine.jobs[d["id"]]
+                require(p["status"] in ("ready","done","changes"),"请等待审查结束")
+                return dict(body=design.report(p))
         if op=="queue":return self.engine.queue()
         if op=="dispatch":return self.engine.dispatch(d["id"],d["task"])
         if op=="rules":
@@ -99,6 +126,16 @@ class Desktop:
                     self.config["custom"][key]=tool
                 self.tools=it.discover(self.config["custom"])
                 self.save()
+                with self.engine.lock:
+                    for p in self.engine.jobs.values():
+                        if p["status"] not in ("approval","clarifying","failed","paused","changes") or p["id"] in self.engine.maintaining:continue
+                        modules=domains.modules_for(p)
+                        status=design.tool_status(modules,self.tools)
+                        library=snapshot(self.tools,p.get("platform",""),p.get("secondary"),modules)
+                        if status!=p.get("tool_status",[]) or library!=p.get("tools",{}):
+                            p.update(tools=library,tool_status=status)
+                            log(p,"","已更新可用软件，重新规划可调整工具路线")
+                            self.engine.save(p)
                 return self.info()
         if op=="create":
             require(self.cli,"请先配置本机 Codex CLI")
@@ -107,6 +144,10 @@ class Desktop:
             if d["mode"]=="auto":d["roles"]=WORKERS
             extra=d.get("secondary",[])
             require(isinstance(extra,list) and all(x in it.groups for x in extra),"附加平台不正确")
+            key=d.get("template","delivery")
+            require(key in self.templates(),"找不到所选模板")
+            d["template"]=copy.deepcopy(self.templates()[key])
+            d["tool_status"]=design.tool_status(modules,self.tools)
             d["tools"]=snapshot(self.tools,d["platform"],extra,modules)
             d["workspace"]=str(root)
             refs=d.get("references",[])
@@ -137,7 +178,12 @@ class Desktop:
             with self.engine.lock:
                 p=self.engine.jobs[d["id"]]
                 require(p["status"] in ("ready","done","changes"),"请等待本轮审查结束")
-                p["delivery"]=it.publish(p)
+                try:p["delivery"]=it.publish(p)
+                except (OSError,ValueError) as ex:
+                    design.record(p,"lead","另存交付",str(ex))
+                    log(p,"","另存交付失败")
+                    self.engine.save(p)
+                    raise
                 p.pop("undo_remove",None)
                 log(p,"","已另存一份模块交付")
                 self.engine.save(p)
@@ -237,9 +283,20 @@ class Desktop:
                 with self.engine.lock:
                     p=self.engine.jobs.get(d.get("pid"))
                     if p and p.get("workspace")==str(root):
+                        if "未确认构建成功" in result or "回读未通过" in result:
+                            design.record(p,"firmware" if fn in ("cube","build") else "hardware","工程工具 · "+fn,result)
                         log(p,"",result.splitlines()[0])
                         self.engine.save(p)
                 return dict(message=result)
+            except Exception as ex:
+                with self.engine.lock:
+                    p=self.engine.jobs.get(d.get("pid"))
+                    if p and p.get("workspace")==str(root):
+                        role={"build":"firmware","cube":"firmware","signals":"hardware","plate":"mechanical","dxf":"mechanical"}.get(d.get("fn"),"lead")
+                        design.record(p,role,"工程工具 · "+d.get("fn",""),runner.short_error(str(ex)))
+                        log(p,"","工程操作失败，已记录到项目复盘")
+                        self.engine.save(p)
+                raise
             finally:self.hardware.release()
         raise ValueError("未知功能")
 
@@ -252,7 +309,8 @@ def main():
         def offline():
             raise ValueError("离线测试不下载技能")
         skillhub.download=offline
-    app=Desktop(Path(sys.argv[2]) if testing else it.ROOT.parent/"data",managed=True,demo=testing)
+    base=Path(sys.argv[2]) if len(sys.argv)==3 and sys.argv[1] in ("--offline-test","--data") else it.ROOT.parent/"data"
+    app=Desktop(base,managed=True,demo=testing)
     output=threading.Lock()
     def answer(req):
         try:msg={"id":req["id"],"value":app.request(req["path"],req.get("data") or {})}
