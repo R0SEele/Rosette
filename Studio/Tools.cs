@@ -1,0 +1,127 @@
+namespace Rosette;
+
+public partial class Shell {
+    string toolKind="",toolFamily="",query="";
+    bool installedOnly;
+    IEnumerable<(string,string)> Families()=>meta.Map("platforms").Select(kv=>(kv.Key,kv.Value.S()));
+    FrameworkElement Tools(){
+        var tools=meta.Map("tools").Select(kv=>kv.Value).ToList();
+        var cat=Select(new[]{("","全部工程类型")}.Concat(meta.Keys("type_order").Where(k=>k!="general").Select(k=>(k,Kind(k)))),toolKind).Wide(177);
+        var sub=new ContentControl{HorizontalContentAlignment=HorizontalAlignment.Stretch}.Wide(184).Gap(8,0,8);
+        var text=Input(query,1,100);text.ToolTip="搜索软件或扩展名";
+        var local=Check("仅已安装",installedOnly).Gap(10);
+        var list=V();
+        void Draw(){
+            list.Children.Clear();
+            var matches=tools.Where(t=>(!installedOnly||t.S("path")!="")&&(toolKind==""||t.Keys("kinds").Contains(toolKind))&&
+                (toolFamily==""||t.Keys("matches").Contains(toolFamily))&&
+                (t.S("name")+" "+string.Join(" ",t.Keys("ext"))+" "+Roles(t)).Contains(query.Trim().TrimStart('.'),StringComparison.OrdinalIgnoreCase));
+            foreach(var t in matches.OrderByDescending(t=>t.S("path")!="")){
+                string k=t.S("id");var exists=t.S("path")!="";
+                var act=H(exists?Ui.Tag("已检测",true):Txt("未检测",12,Muted),
+                    exists?Btn(k=="ssh"?"设备":"启动",()=>{if(k=="ssh")Go("devices");else Launch(k);},"arrow-up-right").Gap(10):null,
+                    Btn("配置",()=>ToolDetail(t),"settings-2","bare").Gap(4));
+                list.Put(ListItem(RoleIcon(t.Keys("roles")[0]),t.S("name"),Roles(t)+"    ·    "+(t.A("ext").Count>0?string.Join("  ",t.Keys("ext").Take(5).Select(v=>"."+v)):"系统工具"),act));
+            }
+            if(list.Children.Count==0)list.Put(Empty("没有匹配的软件","调整类型和系列，或手动添加本机程序。"));
+        }
+        void Change(){
+            var t=toolKind==""?null:meta["types"][toolKind];
+            var sel=Select(new[]{("","全部系列与方向")}.Concat(t.Keys("order").Select(k=>(k,Family(k)))),toolFamily);
+            sub.Content=sel;sel.IsEnabled=t!=null;
+            sel.SelectionChanged+=(_,_)=>{toolFamily=sel.Key();Draw();};Draw();
+        }
+        cat.SelectionChanged+=(_,_)=>{toolKind=cat.Key();toolFamily="";Change();};
+        text.TextChanged+=(_,_)=>{query=text.Text;Draw();};
+        local.Click+=(_,_)=>{installedOnly=local.IsChecked==true;Draw();};Change();
+        var ops=Wrap();
+        foreach(var (k,name,icon) in new[]{("signals","立创 EDA 信号图","git-fork"),("plate","SOLIDWORKS 零件","box"),("dxf","DXF 板框","layout-grid"),("cube","CubeMX 工程","cpu"),("build","Keil 构建","play")})
+            ops.Put(Btn(name,()=>Operation(k),icon).Gap(0,4,7,5));
+        return V(PageHead("软件支持","已检测到 "+tools.Count(t=>t.S("path")!="")+" / "+tools.Count+" 款工具。点击配置查看支持的操作与格式。",
+            H(Btn("重新扫描",()=>UpdateTools(new{}),"refresh-cw"),Btn("添加软件",()=>Bind(""),"plus","primary").Gap(8))),
+            Box(V(Row(null,Txt("工程操作",14,Ink,true),Btn("预览文件",Inspect,"file-text","bare")),ops,
+            Desc(workspace==""?"请先在产品工作区中选择文件夹。":workspace)),Paper,14,10,Line),
+            Row(H(cat,sub),Row(Ui.Icon("search",16,Muted).Gap(0,0,7),text),local).Gap(0,21,0,11),list);
+    }
+    void ToolDetail(JsonNode t){
+        var k=t.S("id");
+        var panel=V(Label("程序位置"),Mono(t.S("path")==""?"尚未检测到":t.S("path")),Label("适用岗位"),Desc(Roles(t)),Label("文件格式"),Desc(Join(t.Keys("ext"))),
+            Label("操作范围"),Desc(t.S("note")==""?"支持手动启动和打开兼容文件。":t.S("note")));
+        var actions=Wrap(Btn("指定程序",()=>Bind(k),"folder-open").Gap(0,5,7));
+        if(t.S("path")!=""&&k!="ssh")actions.Put(Btn("启动",()=>Launch(k),"arrow-up-right").Gap(0,5,7));
+        if(t.B("custom"))actions.Put(Btn("移除绑定",()=>Ask("移除软件绑定？","保留软件和文件。内置软件会重新检测安装路径。","移除",()=>UpdateTools(new{remove=k}),true),"trash-2","danger").Gap(0,5,7));
+        if(t.S("path")!=""&&t.A("ext").Count>0&&k is not ("mat" or "viv" or "ren" or "cubeide" or "imager" or "ssh")){
+            actions.Put(Btn("打开工程文件",()=>{
+                if(workspace==""){Notice("请先选择工作区。");return;}
+                var file=Open(dir:workspace);if(file!=null)Launch(k,file);
+            },"file-code-2").Gap(0,5,7));
+        }
+        panel.Put(actions.Gap(0,17));Dialog(t.S("name"),panel);
+    }
+    void Bind(string key){
+        var native=Open("应用程序|*.exe");
+        if(native==null)return;
+        if(key!=""){UpdateTools(new{key,native});return;}
+        var name=Input(Path.GetFileNameWithoutExtension(native),1,70);
+        var role=Select(roleIds.Select(k=>(k,Role(k))));
+        var ext=Input();
+        var area=Select(new[]{("","按岗位匹配")}.Concat(Families()));
+        Dialog("绑定本机软件",V(Mono(native),Label("名称"),name,Label("专业岗位"),role,Label("适用系列或方向"),area,Label("支持的扩展名（用空格分隔）"),ext),
+            "添加",()=>UpdateTools(new{native,name=name.Text,role=role.Key(),platform=area.Key(),ext=ext.Text}));
+    }
+    void UpdateTools(object args)=>Run(async()=>{
+        meta=await engine.Call("tools",args);Dismiss();Render();Notice("软件列表已更新。");
+    });
+    void Launch(string key,string native=null)=>Run(async()=>{
+        var r=await engine.Call("open",new{key,native,root=workspace});Dismiss();Notice(r.S("message"));
+    });
+    void Operation(string fn,string[] vals=null){
+        if(workspace==""){Notice("请先设置产品工作区。");return;}
+        var area=project??meta;
+        string Field(int i,string s)=>vals!=null&&vals.Length>i?vals[i]:s;
+        var body=V(Desc("操作目录"),Mono(workspace));
+        var args=new Dictionary<string,object>{{"fn",fn},{"root",workspace},{"pid",pid}};
+        Action fill=()=>{};
+        string title;
+        switch(fn){
+            case "signals":{
+                title="生成立创 EDA 信号图";
+                var lines=Input(vals==null?"GND\nVCC\nTX\nRX":string.Join("\n",vals),6,1600);
+                var pro=Check("生成专业版工程并校验",meta["tools"]["lc"].S("path")!="");
+                var verify=Check("调用编辑器回读副本");
+                verify.IsEnabled=pro.IsChecked==true;
+                pro.Click+=(_,_)=>verify.IsEnabled=pro.IsChecked==true;
+                body.Put(Label("信号名称，每行一个"),lines,pro,verify,Desc("取消专业版选项时生成标准版 JSON 草图。草图只包含导线和网络名称。"));
+                fill=()=>{args["signals"]=lines.Text;args["pro"]=pro.IsChecked;args["verify"]=verify.IsEnabled&&verify.IsChecked==true;};break;
+            }
+            case "build":{
+                title="构建 Keil 工程";
+                var file=Open("Keil 工程|*.uvprojx;*.uvproj",workspace);if(file==null)return;
+                args["native"]=file;body.Put(Label("使用 µVision 构建以下工程"),Mono(file),Desc("只构建可信工程。输出与日志可能写入工程目录。"));break;
+            }
+            case "cube":{
+                title="生成 CubeMX 工程";
+                var m=area.A("modules").FirstOrDefault(m=>m.S("family")=="stm32");
+                if(m==null){Notice("请在当前项目或默认工作区选择 MCU 下的 STM32 系列。");return;}
+                var part=Input(Field(0,m.S("model")),1,70);var name=Input(Field(1,"Board"),1,32);
+                var build=Check("完成后调用 Keil 构建");
+                body.Put(Label("芯片库完整型号，如 STM32F103C8Tx"),part,Label("英文工程名"),name,build);
+                fill=()=>{args["part"]=part.Text;args["name"]=name.Text;args["build"]=build.IsChecked;args["platform"]="stm32";};break;
+            }
+            default:{
+                title=fn=="plate"?"生成 SOLIDWORKS 安装板":"生成 DXF 板框";
+                var fields=new Dictionary<string,TextBox>();
+                foreach(var (k,label,d) in new[]{("width","宽度","80"),("height","高度","50"),("hole","孔径","3.2"),("margin","孔心到边缘","5"),("thickness","厚度","3")}){
+                    if(k=="thickness"&&fn!="plate")continue;
+                    var entry=Input(Field(fields.Count,d),1,18);fields[k]=entry;body.Put(Label(label+"  /  mm"),entry);
+                }
+                fill=()=>{foreach(var kv in fields)args[kv.Key]=kv.Value.Text;};break;
+            }
+        }
+        body.Put(Desc("请先核对参数。运行期间请保持 Rosette 开启。").Gap(0,15));
+        Dialog(title,body,"确认运行",()=>Run(async()=>{
+            fill();Notice("正在执行工程操作…");
+            var r=await engine.Call("operation",args);await Refresh();Info(title,r.S("message"));
+        }),550,"play");
+    }
+}

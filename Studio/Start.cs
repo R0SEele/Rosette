@@ -1,0 +1,218 @@
+using System.Windows.Controls.Primitives;
+
+namespace Rosette;
+
+public partial class Shell {
+    string idea="",draftRoot="",team="auto";
+    static ComboBox Mode(string key)=>Select([("auto","架构师组队"),("manual","手动组队")],key);
+    string Kind(string k)=>meta["types"][k].S("name");
+    string Family(string k)=>meta["platforms"].S(k);
+    string[] roleIds=>meta.Keys("workers");
+    string Roles(JsonNode n)=>string.Join("、",n.Keys("roles").Select(Role));
+    Border homePage;
+    FrameworkElement greeting;
+    TextBox goalBox;
+    readonly Dictionary<string,TextBlock> recentStatus=new();
+    void UpdateRecentProjects(){
+        foreach(var p in projects)
+            if(recentStatus.TryGetValue(p.S("id"),out var label))label.Text=State(p.S("status"));
+    }
+    // A fine line ornament for the home page. Keep the application mark monochrome.
+    static FrameworkElement Petals(){
+        var art=new Canvas{Width=186,Height=112,ClipToBounds=true,IsHitTestVisible=false};
+        for(int j=0;j<20;j++){
+            double t=j/19.0;
+            var curve=new StreamGeometry();
+            using(var pen=curve.Open()){
+                for(int k=0;k<=440;k++){
+                    double a=k*Math.PI/220;
+                    double r=(10+36*t)*(1+.157*Math.Cos(5*a+6*t)+.035*Math.Sin(10*a+10*t));
+                    var p=new Point(124+(r*Math.Cos(a-.28)),56+r*Math.Sin(a-.28));
+                    if(k==0)pen.BeginFigure(p,false,true);else pen.LineTo(p,true,true);
+                }
+            }
+            curve.Freeze();
+            art.Put(new System.Windows.Shapes.Path{Data=curve,Stroke=C(Wine),StrokeThickness=.85,Opacity=.63-.31*t});
+        }
+        return art;
+    }
+    void FitHome(){
+        if(page!="home"||homePage==null)return;
+        double h=ActualHeight/uiScale;
+        bool compact=h<691;
+        homePage.Margin=new Thickness(34,compact?18:Math.Clamp((h-620)*.32,25,108),34,compact?14:34);
+        greeting.Visibility=compact?Visibility.Collapsed:Visibility.Visible;
+        goalBox.MinHeight=compact?66:104;
+    }
+    FrameworkElement Home(){
+        var goal=Input(idea,4,8000);goal.BorderThickness=new Thickness(0);goal.FontSize=16;goal.Padding=new Thickness(4);
+        var hint=Txt("描述你要做的产品、已有条件和希望交付的内容…",16,"Hint").Gap(6,5);
+        hint.VerticalAlignment=VerticalAlignment.Top;hint.IsHitTestVisible=false;
+        void Change(){idea=goal.Text;hint.Visibility=idea.Length==0?Visibility.Visible:Visibility.Hidden;}
+        goal.TextChanged+=(_,_)=>Change();Change();
+        var path=Txt("",13,Muted);
+        string Dir()=>draftRoot==""?meta.S("root"):draftRoot;
+        void SetDir(){path.Text=Dir()==""?"选择工作区":Path.GetFileName(Path.TrimEndingDirectorySeparator(Dir()));path.ToolTip=Dir();}
+        SetDir();
+        var folder=Tap(Row(Ui.Icon("folder-open",17,Muted).Gap(0,0,8),path),()=>{
+            draftRoot=Folder(Dir())??Dir();SetDir();
+        },pad:7);
+        folder.HorizontalAlignment=HorizontalAlignment.Left;
+        var mode=Mode(team).Wide(135);mode.SelectionChanged+=(_,_)=>team=mode.Key();
+        var card=Box(V(GridOf(goal,hint),Rule().Gap(4,10,4,12),
+            Row(null,folder,H(mode,Btn("配置项目",()=>Create(),"arrow-right","primary").Gap(10).Tall(36)))),Card,16,15,"Outline");
+        var types=new UniformGrid{Columns=4};
+        foreach(var (k,name,note) in new (string,string,string)[]{
+            ("mcu","微控制器","MCU"),("fpga","可编程逻辑","FPGA"),("soc","处理器与主控","MPU / SoC"),("circuit","电路与 PCB","Electronics"),
+            ("cad","机械结构","CAD"),("apps","软件开发","Software"),("robotics","机器人","Robotics"),("sim","仿真与验证","Simulation")}){
+            var button=Tap(Row(Box(Ui.Icon(meta["types"][k].S("icon"),19,Wine),"IconPanel",8,9).Mid().Gap(0,0,11),
+                V(Txt(name,14,Ink,true),Txt(note,12,Muted).Gap(0,3)).Mid()),()=>Create(k),Card,Line,12);
+            types.Put(button.Gap(5,5,5,5).Tall(73));
+        }
+        recentStatus.Clear();
+        var recent=V();
+        if(projects.Count>0){
+            recent.Put(Label("最近项目").Gap(0,27,0,7),Rule());
+            foreach(var it in projects.Take(4)){
+                var id=it.S("id");
+                recentStatus[id]=Txt(State(it.S("status")),12,Wine);
+                recent.Put(Tap(Row(Ui.Icon("workflow",17,Muted).Gap(0,0,11),Txt(it.S("title"),14),H(recentStatus[id],Ui.Icon("chevron-right",15,Muted).Gap(13))),()=>Run(async()=>{page="flow";await Refresh(true,id);}),pad:11),Rule());
+            }
+        }
+        goalBox=goal;
+        greeting=Petals();
+        var hero=V(Txt("想和团队一起做什么？",27,Ink,true),
+            Txt("先描述产品目标，再确定模块与分工。方案由你确认后执行。",13.5,Muted,false,true).Gap(0,12)).Mid();
+        var inner=V(Row(null,hero,greeting).Gap(0,8,0,21),card,
+            Row(null,Txt("从工程类型开始",14,Ink,true),Btn("通用工程",()=>Create("general"),"plus","bare")).Gap(0,27,0,5),
+            types.Gap(-5,0,-5),recent);
+        inner.MaxWidth=800;
+        homePage=Box(inner,"Transparent");FitHome();return Scroll(homePage);
+    }
+    (FrameworkElement widget,Func<object[]> read) Modules(string preset=null,JsonNode source=null){
+        var host=V();
+        var fields=new List<Func<object>>();
+        void Add(string kind,string family,string value){
+            if(fields.Count>=12){Notice("一个产品最多包含 12 个模块。");return;}
+            var cat=Select(meta.Keys("type_order").Select(k=>(k,Kind(k))),kind).Wide(184);
+            var model=Input(value,1,120);
+            var familyHost=new ContentControl{HorizontalContentAlignment=HorizontalAlignment.Stretch,VerticalContentAlignment=VerticalAlignment.Center}.Wide(183).Gap(8,0,8);
+            ComboBox series=null;
+            void Fill(string first){
+                var t=meta["types"][cat.Key()];
+                series=Select(t.Keys("order").Select(k=>(k,t["options"].S(k))),first);
+                familyHost.Content=series.Hint(t.S("label"));model.ToolTip=t.S("hint");
+            }
+            Fill(family);
+            cat.SelectionChanged+=(_,_)=>{Fill("");model.Text="";};
+            Func<object> get=()=>new{kind=cat.Key(),family=series.Key(),model=model.Text};
+            fields.Add(get);
+            DockPanel row=null;
+            row=Row(H(cat,familyHost),model,Btn("",()=>{
+                if(fields.Count==1){Notice("至少保留一个模块。");return;}
+                fields.Remove(get);host.Children.Remove(row);
+            },"x","bare").Gap(6).Hint("移除模块")).Gap(0,0,0,9);
+            host.Put(row);
+        }
+        if(preset!=null)Add(preset,"","");
+        else foreach(var m in (source??meta).A("modules"))Add(m.S("kind"),m.S("family"),m.S("model"));
+        if(fields.Count==0)Add("general","other","");
+        var widget=V(Row(null,Label("产品模块"),Btn("添加模块",()=>Add("apps","",""),"plus","bare")).Gap(0,8),
+            H(Txt("工程类型",12,Muted).Wide(192),Txt("系列或方向",12,Muted).Wide(191),Txt("型号或模块名称（可选）",12,Muted)).Gap(0,2,0,6),host);
+        return(widget,()=>fields.Select(f=>f()).ToArray());
+    }
+    (FrameworkElement widget,TextBox field) RootPicker(string current){
+        var dir=Input(current,1,480,true);
+        return (Row(null,dir,Btn("选择文件夹",()=>dir.Text=Folder(dir.Text)??dir.Text,"folder-open").Gap(8)),dir);
+    }
+    void Create(string preset=null,JsonNode source=null){
+        var title=Input(source.S("title"),1,52);
+        var goal=Input(source==null?idea:source.S("goal"),3,8000);
+        var dir=RootPicker(source!=null?source.S("workspace"):draftRoot==""?meta.S("root"):draftRoot);
+        var mod=Modules(preset,source);
+        var mode=Mode(source==null?team:source.S("mode")).Wide(150);
+        var limit=Select([("1","1 项"),("2","2 项"),("3","3 项")],source==null?"2":source.S("limit")).Wide(86);
+        var auto=Check("派工前自动安装所选技能",source==null||source.B("skill_auto"));
+        var choices=roleIds.ToDictionary(r=>r,r=>Check(Role(r),source.S("mode")=="manual"&&source.Keys("roles").Contains(r)).Wide(156));
+        var workers=V(Desc("选择 1 至 6 个专业岗位，架构师和独立审查员始终参与。"),Wrap(choices.Values.ToArray()));
+        void ToggleTeam()=>workers.Visibility=mode.Key()=="auto"?Visibility.Collapsed:Visibility.Visible;
+        mode.SelectionChanged+=(_,_)=>ToggleTeam();ToggleTeam();
+        var docs=V();
+        var refs=new List<Func<object>>();
+        var extra=Input(source.S("materials"),3,16000);
+        void AddReference(JsonNode r){
+            var scope=Select(new[]{("all","全部岗位")}.Concat(roleIds.Select(k=>(k,Role(k)))),r.S("role")).Wide(163);
+            var preview=Input(r.S("body"),4,20000);
+            Func<object> item=()=>new{role=scope.Key(),name=r.S("name"),body=preview.Text};
+            var panel=V();refs.Add(item);
+            panel.Put(Row(null,Txt(r.S("name"),13),H(scope,Btn("",()=>{refs.Remove(item);docs.Children.Remove(panel);},"x","bare"))),preview.Gap(0,6,0,8));
+            docs.Put(panel);
+        }
+        foreach(var r in source.A("references"))AddReference(r);
+        void Attach(){
+            if(refs.Count>=6){Notice("最多添加 6 份参考资料。");return;}
+            if(dir.field.Text==""){Notice("先选择产品工作区。");return;}
+            var native=Open(dir:dir.field.Text);if(native==null)return;
+            Run(async()=>{
+                var r=await engine.Call("inspect",new{root=dir.field.Text,native});
+                AddReference(r);
+            });
+        }
+        dir.field.TextChanged+=(_,_)=>{docs.Children.Clear();refs.Clear();};
+        var body=V(Label("项目名称（留空时从目标提取）"),title,Label("项目目标与交付要求"),goal,
+            Label("产品工作区"),dir.widget,mod.widget,Rule().Gap(0,6,0,14),
+            H(mode,Txt("并行上限",13,Muted).Gap(24,0,9),limit,auto.Gap(24)),workers,
+            Desc("架构师先制定方案。你确认分工和文件归属后，专业岗位才会开始执行。").Gap(0,12,0,10),
+            new Expander{IsExpanded=refs.Count>0,Header=Txt("补充约束与参考文件",13,Ink,true),Content=V(extra.Gap(0,10),Row(null,Desc("所选资料会发给架构师、审查员和指定岗位。"),Btn("添加工作区文件",Attach,"file-plus-2")),docs)});
+        Dialog(source==null?"新建项目":"复制项目配置",body,"开始规划",()=>{
+            if(string.IsNullOrWhiteSpace(goal.Text)){Notice("请填写项目目标。");goal.Focus();return;}
+            if(dir.field.Text.Length==0){Notice("请手动选择产品工作区。");return;}
+            var roles=choices.Where(kv=>kv.Value.IsChecked==true).Select(kv=>kv.Key).ToArray();
+            if(mode.Key()=="manual"&&roles.Length is <1 or >6){Notice("请指定 1 至 6 个岗位。");return;}
+            Run(async()=>{
+                var r=await engine.Call("create",new{title=title.Text,goal=goal.Text,workspace=dir.field.Text,modules=mod.read(),mode=mode.Key(),roles,
+                    limit=int.Parse(limit.Key()),rules=source?["rules"]??meta["rules"],materials=extra.Text,references=refs.Select(x=>x()).ToArray(),skill_auto=auto.IsChecked==true});
+                idea="";draftRoot=dir.field.Text;team=mode.Key();Dismiss();page="flow";await Refresh(true,r.S("id"));
+            });
+        },755,"arrow-right");
+    }
+    FrameworkElement Space(){
+        var dir=RootPicker(meta.S("root"));
+        var bind=Check("同时更新当前项目的工作区（保留原文件）");
+        var mod=Modules();
+        var body=V(PageHead("产品工作区","一个产品共用一个文件夹，各专业的交付按模块存放。"),
+            Box(V(Label("默认文件夹"),dir.widget,mod.widget,project==null?null:bind.Gap(0,15),
+            Row(null,Desc("模块设置用于新项目，已有项目保留原分工。"),Btn("保存设置",()=>Run(async()=>{
+                meta=await engine.Call("workspace",new{root=dir.field.Text,modules=mod.read(),bind=bind.IsChecked==true?pid:""});
+                draftRoot=meta.S("root");await Refresh();Notice("工作区设置已保存。");
+            }),"check","primary")).Gap(0,13)),Card,19,11,Line),
+            Label("当前使用的目录").Gap(0,24),Desc(workspace==""?"尚未选择工作区":workspace),
+            Wrap(Btn("打开文件夹",()=>Reveal(),"folder-open").Gap(0,5,8),Btn("预览工程文件",Inspect,"file-text").Gap(0,5)));
+        return body;
+    }
+    void Reveal(string target=null)=>Run(async()=>{await engine.Call("reveal",new{root=workspace,target});});
+    void Inspect(){
+        if(workspace==""){Notice("请先设置工作区。");return;}
+        var native=Open(dir:workspace);if(native==null)return;
+        Run(async()=>{
+            var r=await engine.Call("inspect",new{root=workspace,native});
+            var list=Wrap();
+            foreach(var k in r.Keys("matches"))list.Put(Btn("用 "+meta["tools"][k].S("name")+" 打开",()=>Launch(k,native),"arrow-up-right").Gap(0,8,8));
+            Dialog("文件预览",V(Desc(r.S("name")),Input(r.S("body"),14,100000,true),list),width:755);
+        });
+    }
+    FrameworkElement People(){
+        var p=V(PageHead("专业团队","架构师负责分工，专业岗位独立交付，审查员核对结果。岗位要求应用于新项目。"));
+        foreach(var (id,role) in meta.Map("roles")){
+            var rule=meta["rules"].S(id);
+            p.Put(ListItem(RoleIcon(id),Role(id),role[2].S()+(rule.Length==0?"":"\n补充要求  ·  "+rule),Btn("岗位要求",()=>{
+                var note=Input(rule,5,1600);
+                Dialog(Role(id),V(Desc(role[2].S()),Label("补充要求"),note),"保存",()=>Run(async()=>{
+                    var rules=meta["rules"].DeepClone();if(note.Text.Trim()=="")rules.AsObject().Remove(id);else rules[id]=note.Text.Trim();
+                    await engine.Call("rules",rules);meta=await engine.Call("info");Dismiss();Render();
+                }));
+            },"pencil")));
+        }
+        return p;
+    }
+}

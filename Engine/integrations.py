@@ -1,0 +1,261 @@
+"""Explicit, typed desktop operations. No model-controlled command lines."""
+import json,os,shutil,subprocess,re,time,uuid,threading,zipfile,xml.etree.ElementTree as ET
+from pathlib import Path
+from team import text,require,WORKERS,safe_path
+import domains
+
+ROOT=Path(__file__).resolve().parent
+HIDDEN=getattr(subprocess,"CREATE_NO_WINDOW",0)
+groups=domains.FAMILIES
+catalog={}
+def add(key,name,role,platforms,ext,paths,note=""):
+    catalog[key]=dict(id=key,name=name,roles=role.split(),platforms=platforms.split(),ext=ext.split(),paths=paths.split("|"),note=note)
+
+add("lc","嘉立创 EDA 专业版","hardware","","eprj3 eprj2 eprj epro2 epro esch2 epcb2 esch epcb json","lceda-pro/lceda-pro.exe|easyeda-pro/easyeda-pro.exe","生成专业版 EPRJ3 信号草图，调用本机客户端校验图页。支持工程索引、图页源码和归档目录预览。")
+add("kicad","KiCad","hardware","","kicad_pro kicad_pcb kicad_sch","KiCad/*/bin/kicad.exe")
+add("ad","Altium Designer","hardware","","prjpcb schdoc pcbdoc","Altium/*/X2.exe")
+add("multi","NI Multisim","hardware simulation","","ms14 ms13 ms12 cir","National Instruments/Circuit Design Suite */multisim.exe")
+add("proteus","Proteus","simulation hardware firmware","","pdsprj dsn","Proteus */BIN/PDS.exe")
+add("ult","NI Ultiboard","hardware","","ewprj ewpcb","National Instruments/Circuit Design Suite */ultiboard.exe")
+add("spice","LTspice","simulation hardware","","asc cir net","ADI/LTspice/LTspice.exe|LTC/LTspiceXVII/XVIIx64.exe")
+add("sw","SOLIDWORKS","mechanical","","sldprt sldasm slddrw step stp dxf","SOLIDWORKS Corp/SOLIDWORKS/SLDWORKS.exe","生成四孔安装板 SLDPRT 并重开校验，或生成 DXF 板框。可打开零件、装配体和工程图。")
+add("edraw","eDrawings","mechanical","","sldprt sldasm slddrw eprt easm edrw","SOLIDWORKS Corp/eDrawings/EModelViewer.exe")
+add("acad","AutoCAD","mechanical","","dwg dxf","Autodesk/AutoCAD */acad.exe")
+add("fc","FreeCAD","mechanical","","fcstd step stp dxf","FreeCAD*/bin/freecad.exe")
+add("bambu","Bambu Studio","mechanical","","3mf stl obj","Bambu Studio/bambu-studio.exe","打开模型，打印由操作员确认。")
+add("mx","STM32CubeMX","firmware","stm32","ioc","STM32CubeMX/STM32CubeMX.exe|STMicroelectronics/STM32Cube/STM32CubeMX/STM32CubeMX.exe","读取 IOC 配置，按本机芯片库生成新的 MDK 基线工程。")
+add("keil","Keil µVision 5","firmware","stm32 ra gd32 nrf imxrt","uvprojx uvproj","Keil_v5/UV4/UV4.exe|Keil/UV4/UV4.exe","读取目标和芯片，显式构建与日志回读。禁止自动下载到设备。")
+add("cubeide","STM32CubeIDE","firmware","stm32","project cproject","ST/STM32CubeIDE*/STM32CubeIDE/stm32cubeide.exe","使用独立的 IDE 工作区。已有项目需从 IDE 导入。")
+add("ren","瑞萨 e² studio / FSP","firmware","ra rx rl78","project cproject xml","Renesas/RA/*/eclipse/e2studio.exe|Renesas/e2_studio*/eclipse/e2studio.exe","读取 configuration.xml 和工程描述。使用独立 IDE 工作区。芯片系列支持取决于已安装工具链。")
+add("iar","IAR Embedded Workbench","firmware","stm32 ra rx rl78 gd32 nrf imxrt avr","eww ewp","IAR Systems/*/common/bin/IarIdePm.exe")
+add("ard","Arduino IDE","firmware","arduino esp rp","ino","Arduino IDE/Arduino IDE.exe")
+add("vscode","Visual Studio Code","software frontend backend firmware robot fpga qa","","code-workspace py c h cpp txt md json v sv vhd ts js html css rs","Microsoft VS Code/Code.exe","打开产品目录或源码。扩展由本机环境提供。")
+add("mat","MATLAB / Simulink","simulation robot","","m mlx slx mdl","Matlab*/bin/matlab.exe|MATLAB/*/bin/matlab.exe","仅启动应用。模型和脚本由你在软件内打开。")
+add("py","PyCharm","software robot backend qa","","py ipynb","PyCharm*/bin/pycharm64.exe")
+add("viv","AMD Vivado","fpga","amd7 ultrascale zynq","xpr","Xilinx/Vivado/*/bin/vivado.bat","仅通过已安装的 Vivado 启动器打开软件。")
+add("td","安路 TD","fpga","anlogic","al","TD*/bin/td.exe")
+add("quartus","Intel Quartus","fpga","cyclone arria","qpf qsf","intelFPGA*/*/quartus/bin64/quartus.exe")
+add("imager","Raspberry Pi Imager","robot firmware","rpi","","Raspberry Pi Ltd/Imager/rpi-imager.exe","仅启动软件，不自动写卡。")
+add("ssh","Windows OpenSSH","robot firmware software","rk rpi jetson imx allwinner x86 soc_custom","","Windows/System32/OpenSSH/ssh.exe","在设备面板验证已登记的主控，或打开交互终端。")
+
+def discover(custom):
+    bases=[Path(x) for x in ["D:/Software/Work","E:/Software/Work",os.getenv("ProgramFiles","C:/Program Files"),os.getenv("ProgramFiles(x86)","C:/Program Files (x86)"),str(Path.home()/"AppData/Local/Programs"),"C:/","D:/","E:/"] if Path(x).is_dir()]
+    result={}
+    for key in {**catalog,**custom}:
+        # Binding a different executable should not freeze a built-in tool's old catalog metadata.
+        t=dict(catalog[key] if key in catalog else custom[key])
+        candidates=[]
+        if key in custom:
+            candidates=[Path(custom[key]["path"])]
+        else:
+            for pattern in t["paths"]:
+                for base in bases:
+                    if "*" in pattern:
+                        candidates.extend(sorted(base.glob(pattern),reverse=True))
+                    else:candidates.append(base/pattern)
+            if key=="ssh" and shutil.which("ssh.exe"):candidates.append(Path(shutil.which("ssh.exe")))
+        found=next((f for f in candidates if f.is_file()),None)
+        t.pop("paths",None)
+        t.update(path=str(found) if found else "",custom=key in custom,kinds=domains.tool_kinds(t),
+                 matches=[k for k in groups if domains.fits(t,k)])
+        result[key]=t
+    return result
+
+def usable(tool,platform):
+    return not tool["platforms"] or not platform or platform=="other" or platform in tool["platforms"]
+
+def workspace(s):
+    path=Path(text(s,480))
+    require(path.is_absolute() and path.is_dir(),"请手动选择一个已存在的产品文件夹")
+    path=path.resolve(strict=True)
+    require(path.parent!=path and path!=ROOT.parent and ROOT.parent not in path.parents,"请为产品选择独立文件夹，不能使用磁盘根目录或软件安装目录")
+    return path
+
+def inside(root,p):
+    root=Path(root).resolve()
+    file=Path(p).resolve()
+    require(file.is_relative_to(root) and file!=root,"文件必须在当前产品工作区内")
+    return file
+
+def newdir(base,name):
+    root=workspace(str(base))
+    folder=inside(root,root/name)
+    folder.mkdir(exist_ok=True,parents=True)
+    target=inside(root,folder/(time.strftime("%Y%m%d-%H%M%S")+"-"+uuid.uuid4().hex[:6]))
+    target.mkdir()
+    return target
+
+def publish(p):
+    root=workspace(p["workspace"])
+    out=newdir(root,"Deliveries/"+p["id"][:8])
+    for n in p["nodes"]:
+        for f in (n.get("result") or {}).get("files",[]):
+            file=inside(out,out/safe_path(f["path"]))
+            file.parent.mkdir(exist_ok=True,parents=True)
+            with file.open("x",encoding="utf-8") as dest:dest.write(f["content"])
+    report=dict(project=p["title"],platform=p.get("platform"),secondary=p.get("secondary",[]),board=p.get("board"),goal=p["goal"],contract=p["contract"],acceptance=p["acceptance"],review=p["nodes"][-1]["result"],modules=[dict(role=n["role"],files=n["paths"]) for n in p["nodes"] if n["paths"]])
+    report["modules_config"]=domains.describe(p)
+    report["skills"]={n["id"]:n["used_skills"] for n in p["nodes"] if "used_skills" in n}
+    report["removed_scope"]=p.get("removed_scope",[])
+    with (out/".rosette-report.json").open("x",encoding="utf-8") as dest:json.dump(report,dest,ensure_ascii=False,indent=2)
+    return str(out)
+
+def extension(f):return f.name.lower().rsplit(".",1)[-1]
+def read_file(file):
+    ext=extension(file)
+    require(file.is_file(),"文件不存在")
+    info=f"{file.name}  ·  {file.stat().st_size:,} B\n"
+    if ext in ("epro","epro2","3mf","slx","fcstd") and zipfile.is_zipfile(file):
+        require(file.stat().st_size<100_000_000,"文件太大，请使用原软件查看")
+        with zipfile.ZipFile(file) as z:
+            return info+f"归档目录，共 {len(z.filelist)} 项。未解压。\n"+"\n".join(z.namelist()[:180])[:9000]
+    if ext not in "json eprj3 esch2 epcb2 esch epcb ioc uvprojx uvproj cproject project xml v sv vhd md txt h c py cpp hpp dxf csv cir kicad_sch kicad_pcb kicad_pro xpr ino m rs js css html ts qsf qpf".split():
+        return info+"二进制或专有格式。请使用对应软件查看。"
+    with file.open("rb") as stream: raw=stream.read(2_000_001)
+    if b"\x00" in raw[:4096] and not raw.startswith((b"\xff\xfe",b"\xfe\xff")):return info+"二进制格式，请在原软件内打开。"
+    try:s=raw.decode("utf-16" if raw[:2] in (b"\xff\xfe",b"\xfe\xff") else "utf-8-sig")
+    except UnicodeError:s=raw.decode("gb18030","replace")
+    if ext=="ioc":
+        info+="\n".join(x for x in s.splitlines() if x.startswith(("Mcu.Name=","Mcu.CPN=","Mcu.Package=","ProjectManager.TargetToolchain=")) or ".Signal=" in x)[:2000]+"\n"
+    if ext in ("uvprojx","uvproj","xml","project","cproject"):
+        info+="\n".join(re.findall(r"<(?:TargetName|Device|name|board|device|family)[^>]*>[^<]{1,130}",s)[:12])+"\n"
+    if ext=="eprj3":
+        try:
+            obj=json.loads(s)["profile"]
+            info+="专业版文件夹工程 · {} 个原理图页，{} 个 PCB\n".format(len(obj.get("sheets",{})),len(obj.get("pcbs",{})))
+            info+="、".join(str(i.get("title","")) for i in list(obj.get("sheets",{}).values())[:30])[:500]+"\n"
+        except (ValueError,TypeError,KeyError,AttributeError):pass
+    if ext in ("esch2","epcb2"):
+        from eda_pro import read_records
+        try:
+            signals=[str(v.get("value","")) for h,v in read_records(s) if h.get("type")=="ATTR" and v and v.get("key")=="NET"]
+            if signals:info+="源文件中的网络标号（含历史记录）\n"+"、".join(signals[:35])[:1200]+"\n"
+        except (ValueError,TypeError,AttributeError):pass
+    if ext=="json":
+        try:
+            obj=json.loads(s)
+            if isinstance(obj,dict) and "shape" in obj:
+                info+=f"EDA 图元数 {len(obj['shape'])}\n"
+        except ValueError:pass
+    return info+s[:16000]+("\n…仅显示开头" if len(s)>16000 else "")
+
+def fix_generated_project(file):
+    """Normalize CubeMX 6 absolute-path duplication only for a newly generated project."""
+    doc=ET.parse(file)
+    changed=False
+    for groups in doc.findall(".//Groups"):
+        seen=set()
+        for group in list(groups):
+            files=group.find("Files")
+            if files is None:continue
+            for item in list(files):
+                tag=item.find("FilePath")
+                if tag is None or not tag.text:continue
+                v=tag.text.replace("\\","/")
+                if re.match(r"^\.\./[A-Za-z]:/",v):
+                    actual=inside(file.parent.parent,v[3:])
+                    require(actual.is_file(),"生成的引用不存在")
+                    v=tag.text=os.path.relpath(actual,file.parent).replace("\\","/")
+                    changed=True
+                if v.casefold() in seen:
+                    files.remove(item);changed=True
+                seen.add(v.casefold())
+            if not list(files):groups.remove(group)
+    if changed:doc.write(file,encoding="utf-8",xml_declaration=True)
+    return changed
+
+def build_keil(exe,project,root):
+    require(exe and Path(exe).is_file(),"请先绑定 Keil µVision")
+    require(extension(project) in ("uvprojx","uvproj"),"请选择 Keil 工程文件")
+    require(project.stat().st_size<6_000_000,"工程描述文件过大")
+    raw=project.read_bytes()
+    require(b"<!DOCTYPE" not in raw.upper(),"不支持包含 DTD 的工程")
+    doc=ET.fromstring(raw)
+    for action in ("BeforeMake","AfterMake","BeforeCompile"):
+        for stage in doc.iter(action):
+            for index in ("1","2"):
+                require(not (stage.findtext("RunUserProg"+index)=="1" and (stage.findtext("UserProg"+index+"Name") or "").strip()),"此工程有外部构建命令，请在 Keil 内人工检查后构建")
+    folder=newdir(root,"ToolRuns/Keil")
+    log=folder/"build.log"
+    code=subprocess.run([exe,"-b",str(project),"-o",str(log)],cwd=project.parent,creationflags=HIDDEN,timeout=300).returncode
+    raw=log.read_bytes() if log.exists() else b""
+    result=raw.decode("gb18030","replace")
+    passed=code in (0,1) and bool(re.search(r"\b0 Error\(s\)",result)) and "Target not created" not in result
+    return ("构建成功" if passed else "未确认构建成功")+f" · 返回码 {code}\n{log}\n"+result[-2500:]
+
+def cube(exe,root,part,name,keil=None):
+    require(exe and Path(exe).is_file(),"请先绑定 STM32CubeMX")
+    require(re.fullmatch(r"STM32[A-Za-z0-9]+",part) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,31}",name),"请填写完整 MCU 型号与英文工程名")
+    db=Path(exe).parent/"db/mcu/families.xml"
+    require(db.exists(),"未找到 CubeMX 芯片库")
+    candidates=[m.attrib["RefName"] for m in ET.parse(db).iter() if m.get("RefName","").casefold()==part.casefold()]
+    require(candidates,"本机芯片库没有该 RefName。示例 STM32F103C8Tx，请核对封装和后缀")
+    dest=newdir(root,"ToolRuns/CubeMX")
+    require(all(ch not in dest.as_posix() for ch in '"\r\n'),"工程路径无效")
+    script=dest/"project.txt"
+    script.write_text('\n'.join(["load "+candidates[0],"waitclock 5",'set mode SYS "Serial Wire"',"project name "+name,'project toolchain "MDK-ARM V5"','project path "'+dest.as_posix()+'"',"SetStructure Basic",'SetCopyLibrary "copy all"',"project generate","exit",""]),encoding="utf-8")
+    log=dest/"cubemx.log"
+    with log.open("wb") as output:
+        proc=subprocess.Popen([exe,"-q",str(script)],cwd=dest,stdout=output,stderr=subprocess.STDOUT,creationflags=HIDDEN)
+        end=time.monotonic()+300
+        while time.monotonic()<end:
+            time.sleep(1)
+            tail=log.read_bytes()[-1800:]
+            if b"Bye bye" in tail:break
+        else:raise ValueError("等待 CubeMX 超时，后台程序可能仍在运行，请查看 "+str(log))
+        proc.wait(timeout=15)
+    project=dest/name/"MDK-ARM"/(name+".uvprojx")
+    require(project.is_file() and (dest/name/(name+".ioc")).exists() and any((dest/name/src/"main.c").exists() for src in ("Src","Core/Src")),"未生成完整工程，请检查固件包与日志 "+str(log))
+    fix_generated_project(project)
+    return "已生成 MCU 基线工程（未配置板级外设）\n"+str(project)+("\n"+build_keil(keil,project,root) if keil else "")
+
+def make_dxf(root,w,h,d,s):
+    import math
+    require(all(math.isfinite(v) and 0<v<5000 for v in (w,h,d,s)) and d/2<s and 2*s+d<min(w,h),"孔径或边距超出板框")
+    out=newdir(root,"ToolRuns/Mechanical")/"outline.dxf"
+    lines=[0,"SECTION",2,"HEADER",9,"$ACADVER",1,"AC1009",0,"ENDSEC",0,"SECTION",2,"ENTITIES"]
+    pts=[(0,0),(w,0),(w,h),(0,h),(0,0)]
+    for (x,y),(a,b) in zip(pts,pts[1:]):lines.extend([0,"LINE",8,"OUTLINE",10,x,20,y,11,a,21,b])
+    for x in (s,w-s):
+        for y in (s,h-s):lines.extend([0,"CIRCLE",8,"MOUNT",10,x,20,y,40,d/2])
+    lines.extend([0,"ENDSEC",0,"EOF"])
+    out.write_text("\n".join(map(str,lines))+"\n",encoding="ascii")
+    return "已生成 DXF 板框和 4 个安装孔。导入时选择毫米。\n"+str(out)
+
+def make_eda(root,signals,pro=None,verify=False):
+    names=[x.strip() for x in signals.splitlines() if x.strip()]
+    require(1<=len(names)<=35 and all(re.fullmatch(r"[\w+./ -]{1,40}",x) for x in names),"每行一个信号名，共 1 至 35 项，请勿包含控制字符")
+    shapes=[]
+    if pro is not None:
+        from eda_pro import write_signals,validate
+        require(pro,"请绑定支持文件夹工程的嘉立创 EDA 专业版客户端")
+        folder=newdir(root,"ToolRuns/Hardware")
+        index,page=write_signals(folder,names)
+        try:
+            report,code=validate(pro,page)
+            (folder/"validation.json").write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
+            value=report.get("value") or {}
+            checks=value.get("summary",{})
+            require(code==0 and report.get("ok") is True and value.get("ok") is True and checks.get("error")==0,"图页未通过校验，请查看 validation.json")
+        except (ValueError,OSError,subprocess.TimeoutExpired) as e:
+            raise ValueError("已写入草稿，但未确认格式通过。"+str(e)+"\n"+str(folder)) from None
+        note=""
+        if verify:
+            from eda_pro import readback
+            try:
+                result=readback(pro,index,names)
+                (folder/"readback.json").write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding="utf-8")
+                note="\n已在独立编辑器中回读副本，全部导线坐标及网络名一致。"
+            except (ValueError,TypeError,KeyError,OSError,subprocess.TimeoutExpired) as e:
+                note="\n编辑器回读未通过，请打开工程复核。"+str(e)[:150]
+        return ("已生成专业版信号草图，含 "+str(len(names))+" 组导线。\n"+str(index)+
+                "\n图页格式检查 · 0 错误，{} 警告，{} 提示。".format(checks.get("warning",0),checks.get("info",0))+
+                "\n已核对工程索引、图页和导线引用。"+note+"\n未放置器件或生成 PCB，仍需电气复核。")
+    for i,key in enumerate(names):
+        y=70+i*20
+        shapes.extend([f"W~100 {y} 350 {y}~#008800~1~0~none~gge{3*i+1}~0",f"N~100~{y}~0~#0000ff~{key}~gge{3*i+2}~start~104~{y-4}~Times New Roman~9pt~0"])
+    data=dict(head=dict(docType="1",editorVersion="6.5.51",c_para={},x="0",y="0"),canvas="CA~1000~900~#FFFFFF~yes~#CCCCCC~5~1000~900~line~5~pixel~5~0~0",shape=shapes,wire=[],BBox=dict(x=90,y=45,width=320,height=len(names)*20+35),colors={})
+    out=newdir(root,"ToolRuns/Hardware")/"signals.json"
+    out.write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding="utf-8")
+    require(len(json.loads(out.read_text(encoding="utf-8"))["shape"])==2*len(names),"图元检查失败")
+    return "已生成 EasyEDA 标准版 JSON 草图，含 "+str(len(names))+" 组导线与网络标号。需在 EDA 中导入复核，未生成专业版原生工程。\n"+str(out)

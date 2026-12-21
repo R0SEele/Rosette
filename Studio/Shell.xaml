@@ -1,0 +1,38 @@
+<Window x:Class="Rosette.Shell" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Title="Rosette · 墨玫" Width="1216" Height="800" MinWidth="940" MinHeight="610" WindowStartupLocation="CenterScreen" WindowStyle="None" Background="{DynamicResource Rosette.Window}" FontFamily="Segoe UI, Noto Sans SC, Microsoft YaHei UI" FontSize="14" Foreground="{DynamicResource Rosette.Ink}" UseLayoutRounding="True" SnapsToDevicePixels="True" TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="ClearType" TextOptions.TextHintingMode="Fixed" RenderOptions.ClearTypeHint="Enabled">
+ <WindowChrome.WindowChrome>
+   <WindowChrome CaptionHeight="42" ResizeBorderThickness="6" GlassFrameThickness="0" CornerRadius="10" UseAeroCaptionButtons="False"/>
+ </WindowChrome.WindowChrome>
+ <Grid x:Name="Surface" Background="{DynamicResource Rosette.Window}">
+  <Grid x:Name="Layout">
+   <Grid.ColumnDefinitions><ColumnDefinition x:Name="RailSize" Width="212"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+   <Border Background="{DynamicResource Rosette.Side}" BorderBrush="{DynamicResource Rosette.Line}" BorderThickness="0,0,1,0">
+    <DockPanel>
+     <ContentControl DockPanel.Dock="Top" x:Name="Brand" Height="76" VerticalContentAlignment="Center" Margin="21,0,0,0"/>
+     <StackPanel DockPanel.Dock="Bottom" x:Name="Footer" Margin="12,0,12,11"/>
+     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+       <StackPanel x:Name="Nav" Margin="12,0,12,6"/>
+     </ScrollViewer>
+    </DockPanel>
+   </Border>
+   <Grid Grid.Column="1">
+    <Grid.RowDefinitions><RowDefinition Height="52"/><RowDefinition/></Grid.RowDefinitions>
+    <Border BorderBrush="{DynamicResource Rosette.Line}" BorderThickness="0,0,0,1" Background="{DynamicResource Rosette.Window}">
+     <DockPanel LastChildFill="True">
+      <StackPanel x:Name="WindowButtons" Orientation="Horizontal" DockPanel.Dock="Right" WindowChrome.IsHitTestVisibleInChrome="True"/>
+      <ContentControl x:Name="ThemeControl" DockPanel.Dock="Right" Margin="0,0,12,0" VerticalContentAlignment="Center" WindowChrome.IsHitTestVisibleInChrome="True"/>
+      <StackPanel x:Name="HeaderButtons" Orientation="Horizontal" DockPanel.Dock="Right" Margin="0,0,12,0" WindowChrome.IsHitTestVisibleInChrome="True"/>
+      <ContentControl x:Name="Crumb" Margin="23,0,12,0" VerticalContentAlignment="Center"/>
+     </DockPanel>
+    </Border>
+    <ContentControl x:Name="Body" Grid.Row="1" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
+   </Grid>
+  </Grid>
+  <Border x:Name="Shade" Background="{DynamicResource Rosette.Overlay}" Visibility="Collapsed" WindowChrome.IsHitTestVisibleInChrome="True">
+   <Border Background="{DynamicResource Rosette.Card}" x:Name="Sheet" CornerRadius="15" HorizontalAlignment="Center" VerticalAlignment="Center" BorderBrush="{DynamicResource Rosette.Line}" BorderThickness="1"/>
+  </Border>
+  <Border x:Name="ToastHost" Visibility="Collapsed" MaxWidth="620" Background="{DynamicResource Rosette.Ink}" VerticalAlignment="Bottom" HorizontalAlignment="Center" Padding="18,11" Margin="12,18" CornerRadius="9" IsHitTestVisible="False">
+    <TextBlock x:Name="Message" FontSize="13" Foreground="{DynamicResource Rosette.OnFill}" TextWrapping="Wrap"/>
+  </Border>
+ </Grid>
+</Window>

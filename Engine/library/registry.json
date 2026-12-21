@@ -1,0 +1,94 @@
+{
+  "revision": "49f948faa9258a0c61caceaf225e179651397431",
+  "files": {
+    "aspnet-core": {
+      "LICENSE.txt": "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd",
+      "SKILL.md": "1f487ef3565e5ac1ee6c93cbeb9ac666292b30285877c82ddb0a77c9777fe92f",
+      "agents/openai.yaml": "06a421ca2f92fc86d83dc7c02e31ad5c85da8193eebbe17aa883ef274e26011a",
+      "assets/dotnet-logo.png": "7f561a8f84ca88130803ecc8664914a4c619530836c705a4b9169704b4195d7c",
+      "references/_sections.md": "eefa51074986d078dd108857ff1e376bf6b75935ee125ebdafef47ba53a57f19",
+      "references/apis-minimal-and-controllers.md": "156283486289a1765d0cad6f7c296bad2f8aa45ad24d730c8ed0b845713cfee1",
+      "references/data-state-and-services.md": "9b0f2253c77a9ade7ebd39103de8fdfe1ae0cd73f71a86936bb1f5ccde064ef4",
+      "references/program-and-pipeline.md": "375d4e4580ce43f72f5d3d01e7c26a292eec2f43dc63c03f0200a4e24dbcd543",
+      "references/realtime-grpc-and-background-work.md": "ba6cfd463620b608c33ed65bcc4d6b25c4ec921cc77bd2fb9379cb486a11a824",
+      "references/security-and-identity.md": "a661dc33dc64e44f9a389d08c20f4e89f1ed62970197a3d2df35036b07884f35",
+      "references/source-map.md": "21e11fee79253f9c0050a3fb207b91e0c44360572662b2c900a855d0a332fa93",
+      "references/stack-selection.md": "9de61ba6c4c1fbb9b4b68d2fb6a9f3ed475feb87d912999c8a1c81911f38c8a3",
+      "references/testing-performance-and-operations.md": "14fecd1e3f5c7a54de2e7ffdd51a91a52101da5765f1ccdfd1f6c6437dd6c8ec",
+      "references/ui-blazor.md": "37267429839b21d084b35749550e85fa96077e06e96fef4917d558b8602afdcc",
+      "references/ui-mvc.md": "25657bf06f9f485967cc07d9cd93b5631d4a49871cd63bd7b2ae982fb776e659",
+      "references/ui-razor-pages.md": "3f3e2dc6e47ce6202649f28fd3143087c067048e60cb997030f8f0bc17a09f1a",
+      "references/versioning-and-upgrades.md": "3a51900fb9046ea9c0aec738410389854ab2474950253ab0719909aaf709a840"
+    },
+    "pdf": {
+      "LICENSE.txt": "4dd13869245e356246a5b770723247bbb80a8f07a181d1d3d873a1734297cdb9",
+      "SKILL.md": "d108cf2b36355ab37eb5962933f4d09785ec002f3105c506129320209306b9d2",
+      "agents/openai.yaml": "f8b223e25343559f57e1839ccd849fd1494a9729da33da04bb5074b7f80f4887",
+      "assets/pdf.png": "17da356d195d4e3fa24f9becbee6b8d9e60e13005762b5ab0809c520c76da6ee"
+    },
+    "winui-app": {
+      "LICENSE.txt": "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd",
+      "SKILL.md": "917341ec9eb688d73e21362910a7178a92b2ae49544b7d8f17ee9e19adfe2ea8",
+      "agents/openai.yaml": "78ce2654ae038782bc270a6a6474f3cbf7df10889d646882dd140ab6c42346f4",
+      "assets/winui.png": "c5ad3df6585bcbf596060e451c4b8141c3492d664a04a2041d9bd8b60445c87f",
+      "config.yaml": "fd335882f053f82290342f2f49fae4b1bf3deb2317cf2c23298e119d5c5f17da",
+      "references/_sections.md": "54f055a86da3ef06e50a857ca9ab4cc256f5938a247774377d6d037045a2feda",
+      "references/accessibility-input-and-localization.md": "62d03a806ce883ac4ef58947a1f0b173011dbfbfcfb0cb992cca95b8c25696a3",
+      "references/build-run-and-launch-verification.md": "a6e15a7fbc7969a5e716653bc7848a974ed9471b1fef914ff70778c3c80c2c24",
+      "references/community-toolkit-controls-and-helpers.md": "abb4dd07d96094bf37b928d3769b52d23b411e45e76221ee0008ef6565dfc449",
+      "references/controls-layout-and-adaptive-ui.md": "90d2087e73aa617cea8c853f5d8b2440b5e5eb6f3c9e55fedd84e7bf4be7ee15",
+      "references/foundation-environment-audit-and-remediation.md": "8bd585792a576a40c882918916135789dc84eb6e319fbb5ee4ebd2fbedc38928",
+      "references/foundation-setup-and-project-selection.md": "4440a2a6babd2c293d6f0efc7fb3a6975b2978e711295924ecf145e139124a72",
+      "references/foundation-template-first-recovery.md": "6718919c530b0bb0c4abc8aea7f56564412db58e60d8e3bfd282dabc86d5d94b",
+      "references/foundation-winui-app-structure.md": "5d2a8e8ca4a7e7058722566622bddca98ae18c136c0c3f76dd0a5edfb78cd51c",
+      "references/motion-animations-and-polish.md": "d22b9b919bdc9dd5674da28b5980988a41e1cc5ee37182c0a470268b9d126134",
+      "references/performance-diagnostics-and-responsiveness.md": "01d47d229c1903b875e6dc0b55d0935963afed2bd99b65638a06bfdfe931359e",
+      "references/sample-source-map.md": "fd03ee0e1abd41bd3cf2fa7f5131686498597d56122f219742854ac4d33f0ce2",
+      "references/shell-navigation-and-windowing.md": "3fda8c2dc98c710c08f901d83475391d53bb6e92fa2ace140693f5783380bf71",
+      "references/styling-theming-materials-and-icons.md": "14c9b4aff55d63a8afc3501643a8fc0e75056f0cdd55331f356d50ad6ad45014",
+      "references/testing-debugging-and-review-checklists.md": "1e3e2890e14f3216cf6485839592293d5b02652da19453a460cfa2368e89fb10",
+      "references/windows-app-sdk-lifecycle-notifications-and-deployment.md": "099ee45361e1d0ef5c017b08bda43699e578dad615e27438591798a95e353009"
+    },
+    "cli-creator": {
+      "LICENSE.txt": "4dd13869245e356246a5b770723247bbb80a8f07a181d1d3d873a1734297cdb9",
+      "SKILL.md": "24058eabf0aafce6def3fb937ac93cbe3fa341c653c658dc589edb77f73d6152",
+      "agents/openai.yaml": "356c648dcdd7e10d65df0c348175344b36f28c7da51e031010a7385124a89f4c",
+      "references/agent-cli-patterns.md": "ac11612b780a80a97b15a5ffca23b21a182f854003911cce2363dd69b6126272"
+    },
+    "jupyter-notebook": {
+      "LICENSE.txt": "4dd13869245e356246a5b770723247bbb80a8f07a181d1d3d873a1734297cdb9",
+      "SKILL.md": "62f102e8554b25716dccef0ffab4572d4e3eaf05ccc76562d33a065bc9c521fb",
+      "agents/openai.yaml": "3a2d6a8f9ed10e18f6caa66aeb26a02305bc61f36fc4b333c904e02f9988fb9c",
+      "assets/experiment-template.ipynb": "25f85914103cd84244e20ef378f59097479c72481cd18d3a931354d107c3f300",
+      "assets/jupyter-small.svg": "a36bd27bef3775f111309241754b386db81e7d356f07672190e2fcb24478a250",
+      "assets/jupyter.png": "852fd5468885bb176d266d547e61684792332e44a88cfbc8cd07323937040ccb",
+      "assets/tutorial-template.ipynb": "704a809c09c7c9e6e5c437860df95524412b50c58571a14204610d73e0744765",
+      "references/experiment-patterns.md": "1ff9c04281c01e8e2209bde9f1fd910b8e4b620dd1f1f040e2101f1d88513a91",
+      "references/notebook-structure.md": "a85051a2e88fd3424bbed2636e952ec5f858e7efa4e076c28d62a8cc2cc9dc06",
+      "references/quality-checklist.md": "ed01afe6ff47714d85935d11053b64c414772f02250fdc604e3fca65e5139136",
+      "references/tutorial-patterns.md": "8c194bb640de2fb7747e3db87006ecec5219252d301f53670975dbb5310ff659",
+      "scripts/new_notebook.py": "a004e2ea3115edb24313928be0be6d1dc07e571d7ca6c1b24375f0569c616d2f"
+    },
+    "playwright": {
+      "LICENSE.txt": "9a7110fc2d2f964038e5dc49128f908f29f47a574c961cba16085914e879cbda",
+      "NOTICE.txt": "417d5d3372914ecfd9fe102ac1d7dc2119253209f9718d6c222f616876c1904b",
+      "SKILL.md": "0ffaabcc8e0990627c4725f18bf1c7955534a796c1c199e872909de2013ce6a8",
+      "agents/openai.yaml": "ddda43720fc566fffa45264be8f17f7745a3cee28d5245d41d3b963bc9967230",
+      "assets/playwright-small.svg": "f1d213c0f76735d8272c3d3e9fbf71fe7b894e2d1588907044c780f2c33a9732",
+      "assets/playwright.png": "521669f088c838196c6c852ccc9abdd7234d8f37fc9a8a7a9af7db2d50193381",
+      "references/cli.md": "7c069a8206ba20b9ddbdc42436b04de30bb3aa4a825ba98680757ee62e954900",
+      "references/workflows.md": "a2b5835a00ebee3906c146adf7f764f7718ea3f89a8702d86eaa135dfe0fc8c2",
+      "scripts/playwright_cli.sh": "aa3fdff5d0e4556177f4dfd5f04117e772aa54f94b6a2e34b6c0edf629c6b9b5"
+    },
+    "figma": {
+      "LICENSE.txt": "36bdad8e8a43a282ba3a5af4ac022d8b117c5826b8b473fe6a32622e83856ae3",
+      "SKILL.md": "5b11f7c8d0ce4c047b401323e7b8fe6559bd3162a3397bf5248634a5444609d5",
+      "agents/openai.yaml": "4c8e2a0c51d8697e2c49ef96645287052c6c075c3a1b0ba30c278059c59a6a9f",
+      "assets/figma-small.svg": "c933768c03dff033b55d8e3cdabd0ba63efa9d68bd0db346a454b4b7286a2564",
+      "assets/figma.png": "4d16e1b19ae7bdac7d601d0b3bf3c0ea4a018a8cb0e38d19e5b00971968ecada",
+      "assets/icon.svg": "8936c5dcd619c41f5a27f7c08e8c50b22e428069c36217e4aa872099d6cc2cf7",
+      "references/figma-mcp-config.md": "3b8bbd016e7cecfe01d096791582da8c9669c18675ec3f201d0d4088051711a9",
+      "references/figma-tools-and-prompts.md": "428add063f235ffe27fb4b8d092558794f25f7ad69893d5a88621d8174e9c8d6"
+    }
+  }
+}

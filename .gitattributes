@@ -1,0 +1,13 @@
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.ico binary
+*.png binary
+*.exe binary
+*.dll binary
+*.pyd binary
+*.cat binary
+*.zip binary
+Engine/runtime/* -text -whitespace
+Licenses/* -text -whitespace
+# Skill integrity checks operate on the original bytes, including CRLF.
+Engine/library/**/SKILL.md -text whitespace=cr-at-eol

@@ -1,0 +1,235 @@
+using Polygon=System.Windows.Shapes.Polygon;
+using PathShape=System.Windows.Shapes.Path;
+
+namespace Rosette;
+
+public partial class Shell {
+    Canvas graph,world;
+    double zoom=1,worldWidth,worldHeight;
+    Vector pan;
+    bool asList,hideDetails;
+    TextBlock percentage,progressText,eventTime,eventMessage;
+    ScrollViewer inspector;
+    StackPanel recentEvents;
+    string detailId;
+    ContentControl flowHead;
+    readonly Dictionary<string,Action<string,bool>> paintNodes=new();
+    readonly List<Action<string>> paintEdges=new();
+    string ColorOf(string state)=>state switch{"done"=>Green,"active"=>Wine,"failed"=>"Danger",_=>Muted};
+    void ZoomBy(double factor){zoom=Math.Clamp(zoom*factor,.5,2.4);PlaceGraph();}
+    string ProgressText()=>nodes.Count(n=>n.S("state")=="done")+" / "+nodes.Count+"  已完成      ·      最多 "+project.I("limit")+" 项并行      ·      "+(project.S("mode")=="auto"?"架构师组队":"手动组队");
+    JsonNode FocusNode()=>nodes.FirstOrDefault(n=>n.S("id")==selected)??nodes.FirstOrDefault(n=>n.S("state") is "active" or "failed")??
+        (project.S("status") is "ready" or "changes" or "done"?nodes.Last():workers.FirstOrDefault())??nodes.First();
+    FrameworkElement FlowTitle(){
+        var st=project.S("status");
+        var actions=H();
+        void Add(string name,Action fn,string key,string style="normal")=>actions.Put(Btn(name,fn,key,style).Gap(7));
+        if(project["undo_remove"]!=null)Add("撤销删除",()=>Act("undo_remove"),"undo-2");
+        if(st=="approval"){
+            Add("重新规划",()=>ReturnTask(true),"refresh-cw");Add("核对方案",Approve,"check","primary");
+        }else if(st is "planning" or "working")Add("暂停",()=>Act("stop"),"square");
+        else if(st is "paused" or "failed")Add("继续执行",()=>Act("resume"),"play","primary");
+        else if(st is "ready" or "changes"){
+            Add("退回修改",()=>ReturnTask(false),"undo-2");
+            if(st=="ready")Add("确认验收",()=>Ask("验收本轮成果？","独立审查只检查已有文件。请确认必要的实机验证已经完成，验收后将锁定分工。","确认验收",()=>Act("accept")),"check-check","primary");
+        }else if(st=="done")Add("导出成果",Export,"download","primary");
+        if(!IsRunning)Add("",()=>TrashDialog(project),"trash-2","bare");
+        var title=V(Row(Ui.Tag(State(st),st is "done" or "ready").Gap(0,0,11),Txt(project.S("title"),19,Ink,true).Hint(project.S("title")),actions),
+            Row(null,progressText=Txt(ProgressText(),13,Muted),
+            H(Btn("项目要求",Overview,"clipboard-list","bare"),Btn(asList?"画布":"列表",()=>{asList=!asList;Render();},asList?"workflow":"list","bare"),
+              Btn("",()=>{hideDetails=!hideDetails;Render();},hideDetails?"panel-right-open":"panel-right-close","bare").Hint("切换任务详情"))).Gap(0,7));
+
+        return title.Gap(23,18,18,11);
+    }
+    FrameworkElement Flow(){
+        paintNodes.Clear();paintEdges.Clear();detailId=null;recentEvents=null;
+        flowHead=new ContentControl{Content=FlowTitle(),HorizontalContentAlignment=HorizontalAlignment.Stretch};
+        if(selected!=""&&!nodes.Any(x=>x.S("id")==selected))selected="";
+        inspector=hideDetails?null:Scroll(null);
+        var detail=hideDetails?null:Box(inspector,Card,16,0).Wide(267);
+        UIElement area;
+        if(asList){
+            var list=V();
+            foreach(var n in nodes){
+                string key=n.S("id"),role=n.S("role");
+                var state=Txt("",13,Muted);
+                var entry=Tap(Row(Ui.Icon(RoleIcon(role),18,Wine).Gap(2,0,14),V(Txt(n.S("title"),14,Ink,true,true),state.Gap(0,5)),
+                    Ui.Icon("chevron-right")),()=>SelectNode(key),pad:13);
+                paintNodes[key]=(value,pick)=>{
+                    state.Text=Role(role)+"   ·   "+State(value);
+                    state.Foreground=C(ColorOf(value));
+                    entry.Background=C(pick?Pale:Card);
+                };
+                list.Put(entry,Rule());
+            }
+            area=Scroll(list.Gap(10,4,10,6));
+        }else{
+            var tile=new DrawingBrush(new GeometryDrawing(C("Dot"),null,new EllipseGeometry(new Point(1,1),.9,.9))){
+                ViewportUnits=BrushMappingMode.Absolute,Viewport=new Rect(0,0,20,20),ViewboxUnits=BrushMappingMode.Absolute,Viewbox=new Rect(0,0,20,20),TileMode=TileMode.Tile};
+            var viewport=graph=new Canvas{Background=tile,ClipToBounds=true};
+            viewport.SizeChanged+=(_,_)=>{if(viewport==graph)PlaceGraph();};
+            viewport.MouseWheel+=(_,e)=>{ZoomBy(e.Delta>0?1.12:1/1.12);e.Handled=true;};
+            Point anchor=default;Vector was=default;
+            viewport.MouseLeftButtonDown+=(_,e)=>{
+                if(e.OriginalSource!=viewport)return;
+                anchor=e.GetPosition(viewport);was=pan;viewport.CaptureMouse();viewport.Cursor=Cursors.SizeAll;
+            };
+            viewport.MouseMove+=(_,e)=>{
+                if(!viewport.IsMouseCaptured)return;
+                pan=was+(e.GetPosition(viewport)-anchor);PlaceGraph();
+            };
+            viewport.MouseLeftButtonUp+=(_,_)=>viewport.ReleaseMouseCapture();
+            viewport.LostMouseCapture+=(_,_)=>viewport.Cursor=null;
+            percentage=Txt("100%",12,Muted).Wide(42);percentage.TextAlignment=TextAlignment.Center;
+            var bar=Box(H(Btn("",()=>ZoomBy(.85),"minus","bare"),percentage,Btn("",()=>ZoomBy(1/.85),"plus","bare"),
+                Btn("",()=>{zoom=1;pan=new Vector();PlaceGraph();},"maximize","bare").Hint("适应窗口")),Card,2,8,Line).Gap(14,0,0,14);
+            bar.HorizontalAlignment=HorizontalAlignment.Left;bar.VerticalAlignment=VerticalAlignment.Bottom;
+            area=GridOf(Box(viewport,"Canvas"),bar);
+            BuildGraph();
+        }
+        eventTime=Txt("",12,Muted).Gap(9,0,14);eventMessage=Txt("",13);
+        var footer=Row(H(Ui.Icon("history",15,Muted),eventTime),eventMessage,Btn("运行记录",()=>Go("log"),"chevron-right","bare"));
+        UpdateFlow(null);
+        return Col(V(flowHead,Rule()),Row(null,area,detail),V(Rule(),footer.Gap(20,7,12,7)));
+    }
+    void SelectNode(string key){
+        selected=key;
+        if(hideDetails){hideDetails=false;Render();}
+        else UpdateFlow(project);
+    }
+    // Dispatch and log notifications normally only change a few properties.
+    // A new plan or a different set of edges is the only reason to rebuild the graph.
+    bool SamePlan(JsonNode before){
+        var old=before.A("nodes");
+        return old.Count==nodes.Count&&old.Zip(nodes).All(pair=>{
+            var (a,b)=pair;
+            return a.S("id")==b.S("id")&&a.S("role")==b.S("role")&&a.S("title")==b.S("title")&&
+                    a.S("brief")==b.S("brief")&&a.Keys("depends").SequenceEqual(b.Keys("depends"));
+        });
+    }
+    void UpdateFlow(JsonNode before){
+        if(before!=null&&before.S("status")!=project.S("status"))flowHead.Content=FlowTitle();
+        progressText.Text=ProgressText();
+        var last=project.A("events").FirstOrDefault();
+        eventTime.Text=last.When("time");eventMessage.Text=last.S("msg");eventMessage.ToolTip=last.S("msg");
+        var chosen=FocusNode();
+        var focus=chosen.S("id");
+        var prior=before.A("nodes").FirstOrDefault(n=>n.S("id")==focus);
+        foreach(var n in nodes){
+            var key=n.S("id");
+            var old=before.A("nodes").FirstOrDefault(u=>u.S("id")==key);
+            if(old==null||old.S("state")!=n.S("state")||focus!=detailId&&(key==focus||key==detailId))
+                paintNodes[key](n.S("state"),key==focus);
+        }
+        if(detailId!=focus)foreach(var paint in paintEdges)paint(focus);
+        if(inspector!=null){
+            if(detailId!=focus||before.S("status")!=project.S("status")||!JsonNode.DeepEquals(prior,chosen)){
+                var offset=focus==detailId?inspector.VerticalOffset:0;
+                recentEvents=null;inspector.Content=Detail(chosen);inspector.ScrollToVerticalOffset(offset);
+            }else if(recentEvents!=null&&!ReferenceEquals(project,before)){
+                UpdateRecent(focus);
+            }
+        }
+        detailId=focus;
+    }
+    void UpdateRecent(string key){
+        var rows=project.A("events").Where(e=>e.S("task")==key).Take(4).ToList();
+        var cells=recentEvents.Children.OfType<TextBlock>().ToArray();
+        for(int i=0;i<4;i++){
+            var row=rows.ElementAtOrDefault(i);
+            cells[2*i].Text=row.When("time");
+            cells[2*i+1].Text=row.S("msg");
+            cells[2*i].Visibility=cells[2*i+1].Visibility=row==null?Visibility.Collapsed:Visibility.Visible;
+        }
+    }
+    // Transform a retained drawing. Do not rebuild controls on mouse moves.
+    void PlaceGraph(){
+        var c=graph;
+        if(c==null||c.ActualWidth<30||c.ActualHeight<30||world==null)return;
+        double fit=Math.Clamp(Math.Min((c.ActualWidth-38)/worldWidth,(c.ActualHeight-78)/worldHeight),.57,1);
+        var z=Math.Round(fit*zoom,3);
+        percentage.Text=Math.Round(z*100)+"%";
+        var dpi=VisualTreeHelper.GetDpi(c);
+        double SnapTo(double x,double ratio)=>Math.Round(x*ratio*uiScale)/(ratio*uiScale);
+        var x=SnapTo((c.ActualWidth-worldWidth*z)/2+pan.X,dpi.DpiScaleX);
+        var y=SnapTo((c.ActualHeight-35-worldHeight*z)/2+pan.Y,dpi.DpiScaleY);
+        ((MatrixTransform)world.RenderTransform).Matrix=new Matrix(z,0,0,z,x,y);
+    }
+    void BuildGraph(){
+        var ranks=new Dictionary<string,int>();
+        foreach(var n in nodes)ranks[n.S("id")]=n.Keys("depends").Select(a=>ranks.GetValueOrDefault(a)+1).DefaultIfEmpty(0).Max();
+        var layers=nodes.GroupBy(n=>ranks[n.S("id")]).Select(g=>g.ToArray()).ToArray();
+        const double w=208,h=72,sx=236,sy=108;
+        world=new Canvas{RenderTransform=new MatrixTransform()};
+        worldWidth=(layers.Max(g=>g.Length)-1)*sx+w;worldHeight=(layers.Length-1)*sy+h;
+        graph.Put(world);
+        var pos=new Dictionary<string,Point>();
+        for(int l=0;l<layers.Length;l++){
+            var layer=layers[l];for(int j=0;j<layer.Length;j++)pos[layer[j].S("id")]=new Point(worldWidth/2+(j-(layer.Length-1)/2.0)*sx,l*sy);
+        }
+        foreach(var n in nodes){
+            var child=n.S("id");Point dst=pos[child];
+            foreach(var parent in n.Keys("depends")){
+                Point src=pos[parent]+new Vector(0,h);
+                var mid=(src.Y+dst.Y)/2;
+                var curve=new PathFigure{StartPoint=src};
+                curve.Segments.Add(new BezierSegment(new Point(src.X,mid),new Point(dst.X,mid),dst,true));
+                var edge=new PathShape{Data=new PathGeometry([curve]),StrokeThickness=1.7,IsHitTestVisible=false};
+                var arrow=new Polygon{Points=[new Point(dst.X-4,dst.Y-7),new Point(dst.X+4,dst.Y-7),dst],IsHitTestVisible=false};
+                world.Put(edge,arrow);
+                paintEdges.Add(focus=>edge.Stroke=arrow.Fill=C(focus==child||focus==parent?"LinkFocus":"Connector"));
+            }
+        }
+        foreach(var n in nodes){
+            var key=n.S("id");var p=pos[key];var r=n.S("role");
+            var state=Txt("",12,Muted,true);
+            var node=Tap(V(Row(Ui.Icon(RoleIcon(r),15,Wine).Gap(0,0,7),Txt(Role(r),12,Muted),state),
+                Txt(n.S("title"),15,Ink,true).Gap(0,6)),()=>SelectNode(key),Card,"Outline",11).Wide(w).Tall(h).Hint(n.S("brief"));
+            paintNodes[key]=(st,pick)=>{
+                state.Text=State(st);state.Foreground=C(ColorOf(st));
+                node.Background=C(pick?"NodeFocus":Card);node.BorderBrush=C(pick?Wine:"Outline");
+            };
+            Canvas.SetLeft(node,p.X-w/2);Canvas.SetTop(node,p.Y);world.Put(node);
+        }
+    }
+    FrameworkElement Detail(JsonNode n){
+        string st=n.S("state"),key=n.S("id");
+        var result=n["result"];
+        var p=V(Row(null,Txt("任务详情",12.5,Muted),Ui.Tag(State(st),st=="done")),Txt(n.S("title"),17,Ink,true,true).Gap(0,13,0,8),
+            H(Ui.Icon(RoleIcon(n.S("role")),17,Wine),Txt(Role(n.S("role")),13,Wine,true).Gap(7)),Rule().Gap(0,17,0,3));
+        void Add(string name,string value){if(value!="")p.Put(Label(name),Desc(value));}
+        Add("执行错误",n.S("error"));
+        Add("任务说明",n.S("brief"));Add("验收要求",n.S("check"));Add("备注",n.S("note"));
+        Add("前置任务",Join(nodes.Where(m=>n.Keys("depends").Contains(m.S("id"))).Select(m=>m.S("title"))));
+        if(n.A("paths").Count>0)p.Put(Label("负责文件"),Mono(string.Join("\n",n.Keys("paths"))));
+        Add("已用技能",Join(n.Keys("used_skills")));
+        if(key=="plan")Add("接口约定",project.S("contract"));
+        Add("交付说明",result.S("summary"));Add("验证记录",result.S("verification"));Add("风险",result.S("risks"));Add("仍需验证",result.S("pending"));
+        foreach(var issue in result.A("issues"))Add(issue.S("task")+"  审查意见",issue.S("reason")+"\n"+issue.S("fix"));
+        if(result?["suggestion"] is JsonNode s){
+            Add("工具建议",s.S("reason"));p.Put(Btn("核对工具参数",()=>Operation(s.S("action"),s.Keys("values")),"sliders-horizontal").Gap(0,8));
+        }
+        if(result.A("files").Count>0)p.Put(Btn("查看交付",()=>Go("files"),"files").Gap(0,12));
+        if(n.A("paths").Count>0&&!IsRunning&&project.S("status")!="done")p.Put(Btn("删除任务",()=>DeleteNode(n),"trash-2","danger").Gap(0,14));
+        if(n.A("paths").Count>0){
+            var applicable=meta.Map("tools").Select(e=>e.Value).Where(t=>t.S("path")!=""&&t.Keys("roles").Contains(n.S("role"))&&
+                project.A("modules").Any(m=>t.Keys("matches").Contains(m.S("family")))).ToList();
+            if(applicable.Count>0){
+                p.Put(Label("岗位软件"));
+                foreach(var tool in applicable){
+                    var k=tool.S("id");
+                    p.Put(Tap(Row(null,Txt(tool.S("name"),12.5),Ui.Icon("chevron-right",14,Muted)),()=>{
+                        if(k=="ssh")Go("devices");else ToolDetail(tool);
+                    },Paper,Line,8).Gap(0,3));
+                }
+            }
+        }
+        if(n.I("attempt")>0){
+            recentEvents=V();
+            for(int i=0;i<4;i++)recentEvents.Put(Mono("").Gap(0,6),Desc(""));
+            p.Put(Label("最近动态"),recentEvents);
+            UpdateRecent(key);
+        }
+        return p;
+    }
+}
