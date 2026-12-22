@@ -75,6 +75,9 @@ class DesignTests(unittest.TestCase):
         self.engine.dispatch(job,"plan")
         self.wait()
         p=self.engine.jobs[job]
+        for _ in range(2):
+            self.assertTrue(self.engine.dispatch(job,"plan"))
+            self.wait()
         self.assertEqual(p["status"],"failed")
         self.assertIn("追问",p["incidents"][0]["problem"])
     def test_matching_rules_only_no_diagnostic_leaks(self):
@@ -102,7 +105,10 @@ class DesignTests(unittest.TestCase):
         for task in ["T1","T2","T3","review"]:
             self.assertTrue(self.engine.dispatch(job,task))
             self.wait()
-        self.assertEqual(p["status"],"changes")
+        self.assertEqual(p["status"],"working")
+        self.assertEqual(p["repair"]["owners"],["T1"])
+        self.engine.action(job,"stop",{})
+        self.assertEqual(p["status"],"paused")
         entry=p["incidents"][0]
         self.assertEqual((entry["role"],entry["suggestion"]),("software","mm"))
         for rule in ["always check units","","avoid unit mismatch"]:

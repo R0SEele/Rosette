@@ -15,7 +15,7 @@ public partial class Shell {
             list.Children.Clear();
             var matches=tools.Where(t=>(!installedOnly||t.S("path")!="")&&(toolKind==""||t.Keys("kinds").Contains(toolKind))&&
                 (toolFamily==""||t.Keys("matches").Contains(toolFamily))&&
-                (t.S("name")+" "+string.Join(" ",t.Keys("ext"))+" "+Roles(t)).Contains(query.Trim().TrimStart('.'),StringComparison.OrdinalIgnoreCase));
+                (t.S("name")+" "+Join(t.Keys("aliases"))+" "+string.Join(" ",t.Keys("ext"))+" "+Roles(t)).Contains(query.Trim().TrimStart('.'),StringComparison.OrdinalIgnoreCase));
             foreach(var t in matches.OrderByDescending(t=>t.S("path")!="")){
                 string k=t.S("id");var exists=t.S("path")!="";
                 var act=H(exists?Ui.Tag("已检测",true):Txt("未检测",12,Muted),
@@ -38,14 +38,37 @@ public partial class Shell {
         foreach(var (k,name,icon) in new[]{("signals","立创 EDA 信号图","git-fork"),("plate","SOLIDWORKS 零件","box"),("dxf","DXF 板框","layout-grid"),("cube","CubeMX 工程","cpu"),("build","Keil 构建","play")})
             ops.Put(Btn(name,()=>Operation(k),icon).Gap(0,4,7,5));
         return V(PageHead("软件支持","已检测到 "+tools.Count(t=>t.S("path")!="")+" / "+tools.Count+" 款工具。点击配置查看支持的操作与格式。",
-            H(Btn("重新扫描",()=>UpdateTools(new{}),"refresh-cw"),Btn("添加软件",()=>Bind(""),"plus","primary").Gap(8))),
+            H(Btn("扫描目录",ScanFolders,"folder-open","bare"),Btn("重新扫描",()=>UpdateTools(new{}),"refresh-cw"),Btn("添加软件",()=>Bind(""),"plus","primary").Gap(8))),
             Box(V(Row(null,Txt("工程操作",14,Ink,true),Btn("预览文件",Inspect,"file-text","bare")),ops,
             Desc(workspace==""?"请先在产品工作区中选择文件夹。":workspace)),Paper,14,10,Line),
             Row(H(cat,sub),Row(Ui.Icon("search",16,Muted).Gap(0,0,7),text),local).Gap(0,21,0,11),list);
     }
+    void ScanFolders(){
+        var paths=meta.Keys("scan_roots").ToList();
+        var list=V();
+        void Draw(){
+            list.Children.Clear();
+            foreach(var path in paths){
+                list.Put(Row(Ui.Icon("folder-open",16,Wine).Gap(0,0,9),Mono(path),
+                    Btn("",()=>{paths.Remove(path);Draw();},"x","bare").Hint("移出扫描列表")).Gap(0,5));
+            }
+            if(paths.Count==0)list.Put(Desc("尚未添加额外目录。"));
+        }
+        Draw();
+        Dialog("扫描目录",V(Desc("自动检查各本地磁盘的常见安装目录、Windows 注册表和系统 PATH。可额外选择软件所在的上级文件夹。"),
+            Label("自选目录"),list,Btn("添加目录",()=>{
+                if(paths.Count>=8){Notice("最多添加 8 个目录。");return;}
+                var d=new Microsoft.Win32.OpenFolderDialog{Title="选择存放工程软件的目录"};
+                if(d.ShowDialog(this)!=true)return;
+                if(!paths.Contains(d.FolderName,StringComparer.OrdinalIgnoreCase))paths.Add(d.FolderName);
+                Draw();
+            },"plus").Gap(0,8),Desc("每个目录最多检查 9 层、1 万个文件夹。手动指定的有效程序始终优先。移出目录不会删除文件。"),
+            Txt(string.Join("\n",meta.Keys("scan_issues")),12,Wine,false,true)),
+            "保存并扫描",()=>UpdateTools(new{scan_roots=paths}),610,"refresh-cw");
+    }
     void ToolDetail(JsonNode t){
         var k=t.S("id");
-        var panel=V(Label("程序位置"),Mono(t.S("path")==""?"尚未检测到":t.S("path")),Label("适用岗位"),Desc(Roles(t)),Label("文件格式"),Desc(Join(t.Keys("ext"))),
+        var panel=V(Label("程序位置"+(t.S("source")==""?"":"  ·  "+t.S("source"))),Mono(t.S("path")==""?"尚未检测到":t.S("path")),t.B("stale")?Txt("原绑定已失效，已尝试自动查找。",13,Wine):null,Label("适用岗位"),Desc(Roles(t)),Label("文件格式"),Desc(Join(t.Keys("ext"))),
             Label("操作范围"),Desc(t.S("note")==""?"支持手动启动和打开兼容文件。":t.S("note")));
         var actions=Wrap(Btn("指定程序",()=>Bind(k),"folder-open").Gap(0,5,7));
         if(t.S("path")!=""&&k!="ssh")actions.Put(Btn("启动",()=>Launch(k),"arrow-up-right").Gap(0,5,7));
@@ -70,7 +93,9 @@ public partial class Shell {
             "添加",()=>UpdateTools(new{native,name=name.Text,role=role.Key(),platform=area.Key(),ext=ext.Text}));
     }
     void UpdateTools(object args)=>Run(async()=>{
-        meta=await engine.Call("tools",args);Dismiss();await Refresh();Notice("软件列表已更新。");
+        Notice("正在检查安装目录…");
+        meta=await engine.Call("tools",args);Dismiss();await Refresh();
+        Notice($"检测到 {meta.Map("tools").Count(t=>t.Value.S("path")!="")} 款软件。"+(meta.Keys("scan_issues").Length>0?"部分目录未扫描，请查看「扫描目录」。":""));
     });
     void Launch(string key,string native=null)=>Run(async()=>{
         var r=await engine.Call("open",new{key,native,root=workspace});Dismiss();Notice(r.S("message"));

@@ -33,33 +33,147 @@ add("vscode","Visual Studio Code","software frontend backend firmware robot fpga
 add("mat","MATLAB / Simulink","simulation robot","","m mlx slx mdl","Matlab*/bin/matlab.exe|MATLAB/*/bin/matlab.exe","仅启动应用。模型和脚本由你在软件内打开。")
 add("py","PyCharm","software robot backend qa","","py ipynb","PyCharm*/bin/pycharm64.exe")
 add("viv","AMD Vivado","fpga","amd7 ultrascale zynq","xpr","Xilinx/Vivado/*/bin/vivado.bat","仅通过已安装的 Vivado 启动器打开软件。")
-add("gowin","GOWIN FPGA Designer · 高云","fpga","gowin","gprj cst sdc v sv vhd","Gowin/Gowin*/IDE/bin/gw_ide.exe|Gowin*/IDE/bin/gw_ide.exe|Gowin/*/IDE/bin/gw_ide.exe|Gowin/IDE/bin/gw_ide.exe","可启动 IDE、传入工程文件和预览工程清单。综合、布局布线和下载请在官方 IDE 内确认。")
+add("gowin","GOWIN FPGA Designer · 高云","fpga","gowin","gprj cst sdc v sv vhd","Gowin/Gowin*/IDE/bin/gw_ide.exe|Gowin*/IDE/bin/gw_ide.exe|Gowin/*/IDE/bin/gw_ide.exe|Gowin/IDE/bin/gw_ide.exe","可打开工程。派工时可启用受限工程自动构建，使用同目录的 gw_sh.exe，不下载到开发板。")
 add("td","安路 TD","fpga","anlogic","al","TD*/bin/td.exe")
 add("quartus","Intel Quartus","fpga","cyclone arria","qpf qsf","intelFPGA*/*/quartus/bin64/quartus.exe")
 add("imager","Raspberry Pi Imager","robot firmware","rpi","","Raspberry Pi Ltd/Imager/rpi-imager.exe","仅启动软件，不自动写卡。")
 add("ssh","Windows OpenSSH","robot firmware software","rk rpi jetson imx allwinner x86 soc_custom","","Windows/System32/OpenSSH/ssh.exe","在设备面板验证已登记的主控，或打开交互终端。")
 
-def discover(custom):
-    bases=[Path(x) for x in ["D:/Software/Work","E:/Software/Work",os.getenv("ProgramFiles","C:/Program Files"),os.getenv("ProgramFiles(x86)","C:/Program Files (x86)"),str(Path.home()/"AppData/Local/Programs"),"C:/","D:/","E:/"] if Path(x).is_dir()]
+add("esim","ESim","simulation hardware","","","ESim/ESim.exe","仅启动软件，工程在应用内打开。")
+add("moba","MobaXterm","robot firmware software","","","MobaXterm/MobaXterm.exe|MobaXterm/MobaXterm/MobaXterm.exe|Mobatek/MobaXterm/MobaXterm.exe","仅启动客户端，连接由用户在客户端中选择。")
+
+ALIASES={
+    "lc":["立创EDA","嘉立创EDA","立创EDA专业版","LCEDA Pro","EasyEDA Pro","嘉立创EDA(专业版)"],
+    "mx":["CubeMX","STM32 Cube MX"],"keil":["Keil","Keil5","Keil MDK","MDK5","uVision5","Keil uVision5","Keil MDK5"],
+    "cubeide":["CubeIDE"],"ren":["e2studio","e² studio","瑞萨e2studio","FSP"],"vscode":["VS Code"],
+    "mat":["MATLAB","Simulink"],"viv":["Vivado","Xilinx Vivado"],"td":["TD","Anlogic TD"],
+    "gowin":["GOWIN","GOWIN EDA","高云","高云EDA","GOWIN FPGA Designer","gw_ide"],
+    "multi":["Multisim","Multisim14","Multisim14.0"],"ult":["Ultiboard"],"ad":["AD","Altium"],
+    "sw":["SW"],"iar":["IAR"],"ard":["Arduino"],"quartus":["Quartus","Quartus Prime"],
+    "ssh":["OpenSSH","SSH"],"imager":["RPI Imager"],"bambu":["拓竹","拓竹 Studio"]}
+
+for key,tool in catalog.items():tool["aliases"]=ALIASES.get(key,[])
+
+def local_path(p):
+    if os.name=="nt" and not re.fullmatch(r"[A-Za-z]:",p.drive):return False
+    return p.is_absolute()
+
+def installation_bases():
+    bases=[Path(os.environ.get(k,fallback)) for k,fallback in
+           (("ProgramFiles","C:/Program Files"),("ProgramFiles(x86)","C:/Program Files (x86)"),
+            ("LOCALAPPDATA",str(Path.home()/"AppData/Local")))]
+    bases.append(bases[-1]/"Programs")
+    if os.name=="nt":
+        import ctypes
+        for root in os.listdrives():
+            if ctypes.windll.kernel32.GetDriveTypeW(root)!=3:continue
+            bases.extend(Path(root)/part for part in ("","Software/Work","Software","Programs","Program Files",
+                                                    "Program Files (x86)","Tools","Apps","软件","开发工具"))
+    return [p for p in dict.fromkeys(bases) if p.is_dir()]
+
+def registered_paths(names):
+    """Use only installation paths. Never evaluate uninstall strings or icon commands."""
+    if os.name!="nt":return
+    import winreg as reg
+    def value(key,field):
+        try:
+            raw=reg.QueryValueEx(key,field)[0]
+            if not isinstance(raw,str):return ""
+            return os.path.expandvars(raw).strip()
+        except OSError:return ""
+    root=r"Software\Microsoft\Windows\CurrentVersion"
+    for hive in (reg.HKEY_CURRENT_USER,reg.HKEY_LOCAL_MACHINE):
+        for view in (reg.KEY_WOW64_64KEY,reg.KEY_WOW64_32KEY):
+            for section in ("App Paths","Uninstall"):
+                try:
+                    with reg.OpenKey(hive,root+"\\"+section,0,reg.KEY_READ|view) as entries:
+                        for i in range(reg.QueryInfoKey(entries)[0]):
+                            try:
+                                name=reg.EnumKey(entries,i)
+                                if section=="App Paths" and name.casefold() not in names:continue
+                                with reg.OpenKey(entries,name) as sub:
+                                    icon=value(sub,"" if section=="App Paths" else "DisplayIcon")
+                                    if icon:
+                                        path=Path(re.sub(r",\s*-?\d+$","",icon).strip('" '))
+                                        if local_path(path) and path.name.casefold() in names:yield path
+                                    if section=="Uninstall":
+                                        home=Path(value(sub,"InstallLocation").strip('" '))
+                                        if local_path(home) and home.parent!=home:yield home
+                            except (ValueError,OSError):continue
+                except OSError:continue
+
+def scan_directories(roots,names,issues):
+    from collections import deque
+    seen=set()
+    for folder in roots:
+        root=Path(folder)
+        if not local_path(root) or root.parent==root or not root.is_dir():
+            issues.append(f"目录不可用  {root}")
+            continue
+        queue=deque([(root,0)])
+        limit=10000
+        skipped=False
+        while queue and limit>0:
+            base,level=queue.popleft()
+            if base in seen:continue
+            seen.add(base)
+            limit-=1
+            try:
+                with os.scandir(base) as entries:
+                    for e in entries:
+                        if e.is_symlink() or e.is_junction():continue
+                        name=e.name.casefold()
+                        if e.is_dir(follow_symlinks=False):
+                            if name not in {"node_modules",".git","$recycle.bin","__pycache__"}:
+                                if level<9 and len(queue)<10000:queue.append((Path(e.path),level+1))
+                                else:skipped=True
+                        elif name in names and e.is_file(follow_symlinks=False):yield Path(e.path)
+            except OSError:skipped=True
+        if queue or skipped:issues.append(f"部分子目录不可访问或超过扫描范围，请缩小目录  {root}")
+
+def discover(custom,roots=(),issues=None):
+    bases=installation_bases()
+    names={Path(p).name.casefold():k for k,t in catalog.items() for p in t["paths"]}
+    found={}
+    def consider(path,source):
+        key=names.get(path.name.casefold())
+        if key and key not in found and local_path(path) and path.is_file():
+            found[key]=(str(path),source)
+    for key,t in custom.items():
+        path=Path(t["path"])
+        if path.is_file():found[key]=(str(path),"手动指定")
+    for path in scan_directories(roots,names,issues if issues is not None else []):
+        consider(path,"自选目录")
+    # Prefer canonical launchers over similarly named internal helper programs.
+    for key,t in catalog.items():
+        for pattern in t["paths"]:
+            for base in bases:
+                if key in found:break
+                for path in sorted(base.glob(pattern),reverse=True) if "*" in pattern else [base/pattern]:
+                    consider(path,"常用目录")
+    installs=set()
+    for path in registered_paths(names):
+        if path.name.casefold() in names:consider(path,"Windows 注册表")
+        elif path not in installs:
+            installs.add(path)
+            for sub in ("","bin","bin64","UV4","IDE/bin","eclipse","common/bin","quartus/bin64","STM32CubeIDE"):
+                try:
+                    with os.scandir(path/sub) as listing:
+                        for item in listing:
+                            if item.name.casefold() in names:consider(Path(item.path),"安装记录")
+                except OSError:pass
+    for folder in os.getenv("PATH","").split(os.pathsep):
+        base=Path(os.path.expandvars(folder.strip('" ')))
+        if not local_path(base):continue
+        for name,key in names.items():
+            if key not in found:consider(base/name,"系统 PATH")
     result={}
     for key in {**catalog,**custom}:
-        # Binding a different executable should not freeze a built-in tool's old catalog metadata.
         t=dict(catalog[key] if key in catalog else custom[key])
-        candidates=[]
-        if key in custom:
-            candidates=[Path(custom[key]["path"])]
-        else:
-            for pattern in t["paths"]:
-                for base in bases:
-                    if "*" in pattern:
-                        candidates.extend(sorted(base.glob(pattern),reverse=True))
-                    else:candidates.append(base/pattern)
-            if key=="gowin" and shutil.which("gw_ide.exe"):candidates.append(Path(shutil.which("gw_ide.exe")))
-            if key=="ssh" and shutil.which("ssh.exe"):candidates.append(Path(shutil.which("ssh.exe")))
-        found=next((f for f in candidates if f.is_file()),None)
+        path,source=found.get(key,("",""))
         t.pop("paths",None)
-        t.update(path=str(found) if found else "",custom=key in custom,kinds=domains.tool_kinds(t),
-                 matches=[k for k in groups if domains.fits(t,k)])
+        t.update(path=path,source=source,custom=key in custom,stale=key in custom and source!="手动指定",
+                 kinds=domains.tool_kinds(t),matches=[k for k in groups if domains.fits(t,k)])
         result[key]=t
     return result
 
@@ -87,23 +201,44 @@ def newdir(base,name):
     target.mkdir()
     return target
 
+def manifest(p):
+    import design, quality
+    report=dict(project=p["title"],platform=p.get("platform"),secondary=p.get("secondary",[]),board=p.get("board"),goal=p["goal"],contract=p["contract"],acceptance=p["acceptance"],review=p["nodes"][-1]["result"],modules=[dict(task=n.get("id",f"T{i}"),title=n.get("title",""),role=n["role"],files=n["paths"],depends=[k for k in n.get("depends",[]) if k!="plan"]) for i,n in enumerate(p["nodes"]) if n["paths"]])
+    report["review"]={k:v for k,v in report["review"].items() if k!="documentation"}
+    report["modules_config"]=domains.describe(p)
+    report["decisions"]=p.get("decisions",[])
+    report["template"]=p.get("template",{}).get("name","")
+    report["documents"]=[dict(path=design.DOCUMENTS[k]["path"],template=v["name"]) for k,v in design.selected(p).items()]
+    report["skills"]={n["id"]:n["used_skills"] for n in p["nodes"] if "used_skills" in n}
+    report["removed_scope"]=p.get("removed_scope",[])
+    report["target"]=quality.target(p)
+    report["quality"]=quality.inspect(p)
+    report["validation"]=p.get("validation",{}).get("checks",[])
+    report["repair_rounds"]=p.get("repair",{}).get("round",0)
+    if p.get("build"):
+        report["build"]=dict(source=p["build"]["source"],files={Path(i["path"]).name:i["digest"] for i in p["build"]["items"]})
+    return report
+
 def publish(p):
+    import design, quality
+    artifacts=quality.artifact_files(p)
     root=workspace(p["workspace"])
-    out=newdir(root,"Deliveries/"+p["id"][:8])
+    docs=design.outputs(p) if p["nodes"][-1].get("id")=="review" and p["nodes"][-1].get("result") else {}
+    out=newdir(root,("Deliveries/" if quality.inspect(p)["can_accept"] else "Drafts/")+p["id"][:8])
     for n in p["nodes"]:
         for f in (n.get("result") or {}).get("files",[]):
             file=inside(out,out/safe_path(f["path"]))
             file.parent.mkdir(exist_ok=True,parents=True)
             with file.open("x",encoding="utf-8") as dest:dest.write(f["content"])
-    report=dict(project=p["title"],platform=p.get("platform"),secondary=p.get("secondary",[]),board=p.get("board"),goal=p["goal"],contract=p["contract"],acceptance=p["acceptance"],review=p["nodes"][-1]["result"],modules=[dict(role=n["role"],files=n["paths"]) for n in p["nodes"] if n["paths"]])
-    import design
-    report["modules_config"]=domains.describe(p)
-    report["decisions"]=p.get("decisions",[])
-    report["template"]=p.get("template",{}).get("name","")
-    if p["nodes"][-1].get("id")=="review" and p["nodes"][-1].get("result"):
-        with (out/"REPORT.md").open("x",encoding="utf-8") as dest:dest.write(design.report(p))
-    report["skills"]={n["id"]:n["used_skills"] for n in p["nodes"] if "used_skills" in n}
-    report["removed_scope"]=p.get("removed_scope",[])
+    for path,body in docs.items():
+        file=inside(out,out/path)
+        file.parent.mkdir(exist_ok=True,parents=True)
+        with file.open("x",encoding="utf-8",newline="\n") as dest:dest.write(body)
+    report=manifest(p)
+    for path,raw in artifacts.items():
+        dst=inside(out,out/path)
+        dst.parent.mkdir(exist_ok=True,parents=True)
+        with dst.open("xb") as handle:handle.write(raw)
     with (out/".rosette-report.json").open("x",encoding="utf-8") as dest:json.dump(report,dest,ensure_ascii=False,indent=2)
     return str(out)
 

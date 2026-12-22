@@ -7,12 +7,16 @@ public partial class Shell {
     JsonArray nodes=>project.A("nodes");
     IEnumerable<JsonNode> workers=>nodes.Where(n=>n.A("paths").Count!=0);
     static string Join(IEnumerable<string> xs)=>string.Join("、",xs.Where(s=>!string.IsNullOrWhiteSpace(s)));
-    void Act(string op,string task="",string note="",object notes=null,string[] affected=null,JsonNode item=null){
+    void Act(string op,string task="",string note="",object notes=null,string[] affected=null,JsonNode item=null,object images=null,bool? localTools=null){
         var key=item==null?pid:item.S("id");
         var rev=item==null?revision:item.I("rev");
         Run(async()=>{
-            try{await engine.Call("action",new{op,id=key,rev,task,note,notes,affected,confirmed=op=="purge"});}
-            catch{Dismiss();await Refresh();throw;}
+            var payload=new{op,id=key,rev,task,note,notes,affected,images=images??new{},confirmed=op=="purge",run_tools=localTools??project.B("run_tools")};
+            try{
+                if(images!=null)await Task.Run(()=>engine.Call("action",payload));
+                else await engine.Call("action",payload);
+            }
+            catch{if(op!="answer"){Dismiss();await Refresh();}throw;}
             Dismiss();ClearSkillEdits();
             if(op=="trash"&&key==pid){page="home";await Refresh(true,"");}
             else if(op=="restore"){page="flow";await Refresh(true,key);}
@@ -57,56 +61,101 @@ public partial class Shell {
     });
     void ApprovalForm(JsonNode data){
         var editors=new Dictionary<string,TextBox>();
-        var p=V(DesignSummary(),Label("接口约定"),Desc(project.S("contract")),Label("验收要求"),Desc(project.S("acceptance")));
+        var p=V(DesignSummary(),Label("接口约定"),Fold(project.S("contract"),240),Label("验收要求"),Fold(project.S("acceptance"),240));
+        var local=Check("运行本机 Verilog 仿真和高云构建（如适用）",!project.B("adopted"));
+        bool hdl=workers.Any(n=>n.S("role")=="fpga"||n.Keys("paths").Any(k=>k.EndsWith(".v",StringComparison.OrdinalIgnoreCase)));
+        p.Put(Label("自动集成与复审"),Desc("未通过时自动交回原工程师修复，最多 5 轮。只重做受影响的任务。每次调用沿用项目模型和额度。"));
+        if(hdl)p.Put(local.Gap(0,10),Desc("使用本机 XSim 和高云 gw_sh。只在信任工具与工程来源时启用，实际烧录由你操作。"));
         var enabled=data.A("items").Where(s=>s.B("enabled")).ToList();
         var summary=Join(enabled.Select(s=>s.S("title")+(s.S("source")=="official"&&s.S("status")=="missing"?"（联网下载）":"")));
         p.Put(Label("本轮技能"),Desc(summary==""?"未选择技能":summary));
         foreach(var n in workers){
             var note=Input(n.S("note"),1,1200);editors[n.S("id")]=note;
-            p.Put(Rule().Gap(0,13),Label(n.S("id")+"   "+Role(n.S("role"))+"   /   "+n.S("title")),Desc(n.S("brief")),
-                Mono(Join(n.Keys("paths"))),Desc("验收    "+n.S("check")),Txt("派工备注（可选）",12,Muted).Gap(0,5,0,5),note);
+            p.Put(Rule().Gap(0,13),Label(n.S("id")+"   "+Role(n.S("role"))+"   /   "+n.S("title")),Fold(n.S("brief"),165),
+                Mono(Join(n.Keys("paths"))),Fold("验收    "+n.S("check"),165),Txt("派工备注（可选）",12,Muted).Gap(0,5,0,5),note);
         }
         var submit=Btn("查看技能选择",()=>{Dismiss();Go("skills");},"puzzle","bare");
         p.Put(Row(null,Desc(project.B("skill_auto")?"派工前自动安装已选技能，部分技能需联网下载。":"派工前检查所选技能，缺失时会停止派工。"),submit).Gap(0,12));
-        Dialog("确认分工与交付",p,"确认派工",()=>Act("approve",notes:editors.ToDictionary(e=>e.Key,e=>e.Value.Text)),700,"play");
+        Dialog("确认分工与交付",p,"确认派工",()=>Act("approve",notes:editors.ToDictionary(e=>e.Key,e=>e.Value.Text),localTools:hdl&&local.IsChecked==true),700,"play");
+    }
+    void Improve(){
+        var note=Input("",5,2000);
+        Dialog("优化功能",V(Label("希望产品有哪些变化？"),note,
+            Desc("只需要描述使用效果。架构师会分配给相应工程师，并在修改后复审。已保存的上一版交付会保留。")),
+            "开始优化",()=>{
+                if(string.IsNullOrWhiteSpace(note.Text)){Notice("请先描述希望优化的功能。");return;}
+                Act("improve",note:note.Text);
+            },610,"play");
+    }
+    void ContinueRepair(){
+        var input=project["hold"].S("kind")=="input";
+        var desc=project["hold"].S("message");
+        var note=Input("",4,2000);
+        bool hdl=project["quality"].S("level")!="source"||workers.Any(t=>t.S("role")=="fpga");
+        var local=Check("启用 XSim 仿真和高云自动构建（如适用）",project.B("run_tools"));
+        Dialog(input?"补充工程资料":"继续自动修复",V(
+            desc==""?null:Fold(desc,220),Label(input?"补充资料":"补充要求（可选）"),note,
+            hdl?local.Gap(0,12):null,
+            Desc("沿用当前模型和已完成的工作，继续集成和复审。最多再修复 5 轮，随时可暂停。")),
+            "继续执行",()=>{
+                if(input&&string.IsNullOrWhiteSpace(note.Text)){Notice("请补充所需的资料。");return;}
+                Act("repair",note:note.Text,localTools:hdl&&local.IsChecked==true);
+            },600,"play");
     }
     void ReturnTask(bool replan,string key=""){
+        var issues=project["quality"].A("issues");
+        if(key=="")key=issues.FirstOrDefault().S("task");
         var pick=Select(workers.Select(n=>(n.S("id"),n.S("id")+"    "+n.S("title"))),key);
-        var reason=Input("",4,2000);
+        string Suggest()=>replan?"请保留既定交付目标，补足缺失项并追问关键资料。"+Join(project["quality"].Keys("missing")):
+            string.Join("\n\n",issues.Where(a=>a.S("task")==pick.Key()).Select((a,i)=>$"{i+1}. "+Brief(a.S("reason"),90)+"\n"+a.S("fix")));
+        var reason=Input("",7,2000);
+        void Fill(){var s=Suggest();reason.Text=s.Length<=2000?s:s[..(char.IsHighSurrogate(s[1979])?1979:1980)]+"…（完整意见随任务附送）";}
+        Fill();
+        var drafts=new Dictionary<string,string>();var last=pick.Key();
+        pick.SelectionChanged+=(_,_)=>{drafts[last]=reason.Text;last=pick.Key();if(drafts.TryGetValue(last,out var saved))reason.Text=saved;else Fill();};
         Dialog(replan?"重新制定方案":"退回任务",V(replan?null:pick,Label("修改要求"),reason,
             Desc(replan?"架构师会重新规划，新的方案仍需你确认。":"将重新执行此任务、依赖它的下游任务和审查。工作区保留上一轮交付。")),
             replan?"重新规划":"退回并执行",()=>{if(reason.Text.Trim()==""){Notice("请填写修改要求。");return;}Act(replan?"replan":"revise",pick.Key(),reason.Text);});
     }
     void Overview(){
-        var p=V(Label("项目目标"),Desc(project.S("goal")),Label("产品工作区"),Mono(workspace),DesignSummary());
+        var p=V(Label("项目目标"),Fold(project.S("goal"),240),Label("产品工作区"),Mono(workspace),DesignSummary());
         foreach(var (k,label) in new[]{("contract","接口约定"),("acceptance","验收要求"),("materials","补充约束")})
-            if(project.S(k)!="")p.Put(Label(label),Desc(project.S(k)));
-        foreach(var r in project.A("references"))p.Put(Label(r.S("name")),Desc(r.S("body")));
+            if(project.S(k)!="")p.Put(Label(label),Fold(project.S(k),220));
+        foreach(var item in project.A("supplements"))p.Put(Label("补充要求"),Fold(item.S(),180));
+        foreach(var r in project.A("references"))p.Put(Label(r.S("name")),Fold(r.S("body"),170));
         Dialog(project.S("title"),p,"复制项目配置",()=>Create(source:project),680,"copy");
     }
     void Export(){
-        var d=new SaveFileDialog{Filter="ZIP 压缩文件|*.zip",FileName="Rosette-"+pid[..8]+".zip",DefaultExt=".zip",OverwritePrompt=true};
+        var d=new SaveFileDialog{Filter="ZIP 压缩文件|*.zip",FileName=(project["quality"].B("can_accept")?"Rosette-":"Rosette-草稿-")+pid[..8]+".zip",DefaultExt=".zip",OverwritePrompt=true};
         if(d.ShowDialog(this)!=true)return;
         Run(async()=>{await engine.Call("export",new{id=pid,native=d.FileName});Notice("项目文件与报告已导出。");});
     }
     FrameworkElement Files(){
         bool ready=project.S("status") is "ready" or "changes" or "done";
-        var p=V(PageHead("交付文件",project.S("title"),ready?Btn("导出 ZIP",Export,"file-down","primary"):null));
-        if(ready)p.Put(ListItem("file-text","REPORT.md",project["template"].S("name"),Btn("预览报告",()=>Run(async()=>{
-            var r=await engine.Call("preview_report",new{id=pid});Info("交付报告",r.S("body"));
-        }),"file-text")),Row(null,Desc(project.S("delivery")==""?"尚未保存到工作区":project.S("delivery")),
+        var docs=SelectedDocuments(project).ToList();
+        var p=V(PageHead("交付文件",project.S("title"),H(Btn("选择文档",EditDocuments,"file-text"),
+            ready?Btn(project["quality"].B("can_accept")?"导出 ZIP":"导出草稿",Export,"file-down","primary").Gap(9):null)));
+        p.Put(DiagnosticStrip().Gap(0,0,0,14));
+        if(ready)p.Put(Row(null,Desc(project.S("delivery")==""?"当前选择尚未保存到工作区":project.S("delivery")),
             H(project.S("delivery")==""?null:Btn("打开目录",()=>Reveal(project.S("delivery")),"folder-open"),Btn("另存一份",()=>Run(async()=>{
                 await engine.Call("publish",new{id=pid});await Refresh();Notice("新副本已保存到产品工作区。");
             }),"copy").Gap(8))).Gap(0,0,0,17));
+        p.Put(Label("交付文档  ·  "+docs.Count+" 份"),Rule());
+        if(docs.Count==0)p.Put(Desc("本轮只交付工程文件。可在右上角选择所需文档。").Gap(0,12));
+        foreach(var (id,layout) in docs){
+            var doc=DocType(id);
+            var label=JsonNode.DeepEquals(layout,meta["templates"][id])?"标准版":layout.S("name");
+            p.Put(ListItem("file-text",doc.S("name"),doc.S("path")+"   ·   "+label,
+                ready?Btn("预览文档",()=>PreviewDocument(id),"file-text"):Ui.Tag("待审查后生成")));
+        }
+        p.Put(Label("工程文件  ·  "+workers.Sum(n=>n.A("paths").Count)+" 项").Gap(0,23,0,8),Rule());
         if(!workers.Any())p.Put(Empty("等待分工","架构师制定方案后，这里会列出文件归属。"));
         foreach(var n in workers){
             var files=n["result"].A("files");
             foreach(var path in n.Keys("paths")){
                 var file=files.FirstOrDefault(f=>f.S("path")==path);
                 p.Put(ListItem("file-code-2",path,Role(n.S("role"))+"   ·   "+n.S("title"),file==null?Ui.Tag("等待交付"):
-                    Btn("查看内容",()=>Dialog("交付预览",V(Mono(path),Input(file.S("content"),16,40000,true).Gap(0,14)),"复制内容",()=>{
-                        Clipboard.SetText(file.S("content"));Notice("已复制文件内容。");
-                    },760,"copy"),"file-text")));
+                    Btn("查看内容",()=>PreviewText("交付预览",path,file.S("content"),ask:()=>Discuss(project,n.S("role"),path)),"file-text")));
             }
         }
         return p;

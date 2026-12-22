@@ -20,6 +20,10 @@ class Store:
         CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, revision INTEGER NOT NULL, payload TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS snapshots(project TEXT REFERENCES projects(id) ON DELETE CASCADE,
             kind TEXT NOT NULL, revision INTEGER NOT NULL, payload TEXT NOT NULL,PRIMARY KEY(project,kind,revision));
+        CREATE TABLE IF NOT EXISTS question_images(project TEXT REFERENCES projects(id) ON DELETE CASCADE,
+            seq INTEGER NOT NULL, body BLOB NOT NULL, PRIMARY KEY(project,seq));
+        CREATE TABLE IF NOT EXISTS conversations(project TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+            payload TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS imports(id TEXT PRIMARY KEY);
         PRAGMA user_version=1;
         """)
@@ -41,10 +45,17 @@ class Store:
                 self.db.execute("INSERT INTO imports VALUES(?)",(key,))
     def projects(self):
         return [json.loads(row[0]) for row in self.db.execute("SELECT payload FROM projects ORDER BY rowid")]
-    def save(self,p):
+    def save(self,p,images=None):
         with self.db:
             self.db.execute("""INSERT INTO projects VALUES(?,?,?) ON CONFLICT(id) DO UPDATE
                 SET revision=excluded.revision,payload=excluded.payload""",(p["id"],p["rev"],encode(p)))
+            if images:
+                self.db.executemany("INSERT INTO question_images VALUES(?,?,?)",
+                                    [(p["id"],seq,body) for seq,body in images.items()])
+    def picture(self,pid,seq):
+        row=self.db.execute("SELECT body FROM question_images WHERE project=? AND seq=?",(pid,seq)).fetchone()
+        require(row,"答复图片缺失，请检查项目数据")
+        return row[0]
     def _snapshot(self,p,kind):
         self.db.execute("INSERT OR REPLACE INTO snapshots VALUES(?,?,?,?)",(p["id"],kind,p["rev"],encode(p)))
     def snapshot(self,p,kind):
@@ -58,4 +69,10 @@ class Store:
             for key,p in records.items():
                 require(p.get("trashed") and self.db.execute("DELETE FROM projects WHERE id=? AND revision=? AND payload=?",
                         (key,p["rev"],encode(p))).rowcount==1,"项目有变化，已取消删除")
+    def conversation(self,pid):
+        row=self.db.execute("SELECT payload FROM conversations WHERE project=?",(pid,)).fetchone()
+        return json.loads(row[0]) if row else []
+    def save_conversation(self,pid,entries):
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO conversations VALUES(?,?)",(pid,encode(entries[-50:])))
     def close(self):self.db.close()

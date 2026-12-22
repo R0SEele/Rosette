@@ -15,11 +15,45 @@ public partial class Shell {
     ContentControl flowHead;
     readonly Dictionary<string,Action<string,bool>> paintNodes=new();
     readonly List<Action<string>> paintEdges=new();
-    string ColorOf(string state)=>state switch{"done"=>Green,"active"=>Wine,"failed"=>"Danger",_=>Muted};
-    void ZoomBy(double factor){zoom=Math.Clamp(zoom*factor,.5,2.4);PlaceGraph();}
-    string ProgressText()=>nodes.Count(n=>n.S("state")=="done")+" / "+nodes.Count+"  已完成      ·      最多 "+project.I("limit")+" 项并行      ·      "+(project.S("mode")=="auto"?"架构师组队":"手动组队");
+    string ColorOf(string state)=>state switch{"done" or "passed"=>Green,"returned" or "rejected"=>"Danger","active" or "fixing" or "fixqueued"=>Wine,"failed"=>"Danger",_=>Muted};
+    void ZoomBy(double factor){zoom=Math.Clamp(zoom*factor,.5,nodes.Count>8?6:2.4);PlaceGraph();}
+    string VisualState(JsonNode node){
+        string raw=node.S("state"),id=node.S("id");
+        if(node.A("review_notes").Count>0&&project["repair"]!=null&&raw is "pending" or "active")
+            return raw=="active"?"fixing":"fixqueued";
+        if(raw!="done")return raw;
+        if(id=="plan")return project.S("status")=="approval"?"planned":"approved";
+        if(id=="review")return node["result"].B("passed")?"passed":"rejected";
+        return project["quality"].A("issues").Any(i=>i.S("task")==id)?"returned":"submitted";
+    }
+    static string DisplayStage(JsonNode p){
+        if(p.S("status") is "ready" or "changes" && p["hold"].S("kind")!="")return p["hold"].S("kind");
+        if(p.S("status")=="ready"&&!p["quality"].B("can_accept"))return "blocked";
+        return p.S("status")=="working"&&p.S("stage")!=""?p.S("stage"):p.S("status");
+    }
+    string ProgressText(){
+        var st=DisplayStage(project);var round=project["repair"].I("round");
+        if(project.S("status")=="working"){
+            var label=st switch{
+                "assigning"=>"架构师正在分配功能优化",
+                "optimizing"=>"工程师正在优化功能，完成后自动复审",
+                "repairing"=>"工程师正在修复，完成后自动复审",
+                "rechecking"=>"正在核对修复结果与整套工程",
+                "coordinating"=>"正在调整跨模块修复方案",
+                "checking"=>"正在核对工程接口与交付目标",
+                "simulating"=>"正在运行 Verilog 自检",
+                "building"=>"正在生成高云位流与时序报告",_=>""};
+            if(label!="")return (round>0?$"第 {round} 轮   ·   ":"")+label;
+        }
+        if(project.B("adopted")&&st=="approval")return "已保留原工程，确认派工后自动修复并复审";
+        if(project["hold"].S("message")!="")return Brief(project["hold"].S("message"),42);
+        if(st=="ready"&&round>0)return $"已自动修复 {round} 轮   ·   交付检查通过";
+        if(st=="changes")return "可继续自动修复，已完成的模块会保留";
+        if(project.S("status") is "ready" or "changes" or "done")return project["quality"].S("summary");
+        return workers.Count(n=>n.S("state")=="done")+" / "+workers.Count()+" 个专业任务已提交   ·   最多 "+project.I("limit")+" 项并行";
+    }
     JsonNode FocusNode()=>nodes.FirstOrDefault(n=>n.S("id")==selected)??nodes.FirstOrDefault(n=>n.S("state") is "active" or "failed")??
-        (project.S("status") is "ready" or "changes" or "done"?nodes.Last():workers.FirstOrDefault())??nodes.First();
+        (project.S("status") is "ready" or "changes" or "done"?nodes.Last():workers.FirstOrDefault(n=>n.S("state")=="pending")??workers.FirstOrDefault())??nodes.First();
     FrameworkElement FlowTitle(){
         var st=project.S("status");
         var actions=H();
@@ -31,13 +65,20 @@ public partial class Shell {
         }else if(st is "planning" or "working")Add("暂停",()=>Act("stop"),"square");
         else if(st is "paused" or "failed")Add("继续执行",()=>Act("resume"),"play","primary");
         else if(st is "ready" or "changes"){
-            Add("退回修改",()=>ReturnTask(false),"undo-2");
-            if(st=="ready")Add("确认验收",()=>Ask("验收本轮成果？","独立审查只检查已有文件。请确认必要的实机验证已经完成，验收后将锁定分工。","确认验收",()=>Act("accept")),"check-check","primary");
+            if(st=="ready"&&project["quality"].B("can_accept")){
+                Add("优化功能",Improve,"pencil");
+                Add("确认验收",()=>Ask("验收本轮成果？","请确认必要的构建与实机验证已经完成，验收后将锁定分工。","确认验收",()=>Act("accept")),"check-check","primary");
+            }else{
+                if(project["hold"].S("kind")=="build")Add("核对构建",AttachBuild,"folder-open",project["build_candidate"]==null?"normal":"primary");
+                Add(project["hold"].S("kind")=="input"?"补充资料":project["hold"].S("kind")=="build"?"重试构建":"继续修复",ContinueRepair,"play",project["build_candidate"]==null?"primary":"normal");
+            }
         }else if(st=="done")Add("导出成果",Export,"download","primary");
+        bool blocked=st=="ready"&&!project["quality"].B("can_accept");
+        Add("交付检查",()=>Diagnostics(project),"shield-check");
         if(!IsRunning)Add("",()=>TrashDialog(project),"trash-2","bare");
-        var title=V(Row(Ui.Tag(State(st),st is "done" or "ready").Gap(0,0,11),Txt(project.S("title"),19,Ink,true).Hint(project.S("title")),actions),
-            Row(null,progressText=Txt(ProgressText(),13,Muted),
-            H(Btn("项目要求",Overview,"clipboard-list","bare"),Btn(asList?"画布":"列表",()=>{asList=!asList;Render();},asList?"workflow":"list","bare"),
+        var title=V(Row(Ui.Tag(State(DisplayStage(project)),!blocked&&st is ("done" or "ready")).Gap(0,0,11),Txt(project.S("title"),19,Ink,true).Hint(project.S("title")),actions),
+            Row(null,progressText=Txt(ProgressText(),13,blocked||st=="changes"?Wine:Muted,true),
+            H(project.S("build_input")==""?null:Btn("工程目录",()=>Reveal(project.S("build_input")),"folder-open","bare"),Btn("项目要求",Overview,"clipboard-list","bare"),Btn(asList?"画布":"列表",()=>{asList=!asList;Render();},asList?"workflow":"list","bare"),
               Btn("",()=>{hideDetails=!hideDetails;Render();},hideDetails?"panel-right-open":"panel-right-close","bare").Hint("切换任务详情"))).Gap(0,7));
 
         return title.Gap(23,18,18,11);
@@ -105,11 +146,11 @@ public partial class Shell {
         return old.Count==nodes.Count&&old.Zip(nodes).All(pair=>{
             var (a,b)=pair;
             return a.S("id")==b.S("id")&&a.S("role")==b.S("role")&&a.S("title")==b.S("title")&&
-                    a.S("brief")==b.S("brief")&&a.Keys("depends").SequenceEqual(b.Keys("depends"));
+                    a.S("brief")==b.S("brief")&&a.Keys("paths").SequenceEqual(b.Keys("paths"))&&a.Keys("depends").SequenceEqual(b.Keys("depends"));
         });
     }
     void UpdateFlow(JsonNode before){
-        if(before!=null&&before.S("status")!=project.S("status"))flowHead.Content=FlowTitle();
+        if(before!=null&&DisplayStage(before)!=DisplayStage(project))flowHead.Content=FlowTitle();
         progressText.Text=ProgressText();
         var last=project.A("events").FirstOrDefault();
         eventTime.Text=last.When("time");eventMessage.Text=last.S("msg");eventMessage.ToolTip=last.S("msg");
@@ -119,8 +160,8 @@ public partial class Shell {
         foreach(var n in nodes){
             var key=n.S("id");
             var old=before.A("nodes").FirstOrDefault(u=>u.S("id")==key);
-            if(old==null||old.S("state")!=n.S("state")||focus!=detailId&&(key==focus||key==detailId))
-                paintNodes[key](n.S("state"),key==focus);
+            if(before.S("status")!=project.S("status")||old==null||old.S("state")!=n.S("state")||focus!=detailId&&(key==focus||key==detailId))
+                paintNodes[key](VisualState(n),key==focus);
         }
         if(detailId!=focus)foreach(var paint in paintEdges)paint(focus);
         if(inspector!=null){
@@ -147,7 +188,7 @@ public partial class Shell {
     void PlaceGraph(){
         var c=graph;
         if(c==null||c.ActualWidth<30||c.ActualHeight<30||world==null)return;
-        double fit=Math.Clamp(Math.Min((c.ActualWidth-38)/worldWidth,(c.ActualHeight-78)/worldHeight),.57,1);
+        double fit=Math.Clamp(Math.Min((c.ActualWidth-38)/worldWidth,(c.ActualHeight-78)/worldHeight),nodes.Count>8?.18:.57,1);
         var z=Math.Round(fit*zoom,3);
         percentage.Text=Math.Round(z*100)+"%";
         var dpi=VisualTreeHelper.GetDpi(c);
@@ -188,20 +229,32 @@ public partial class Shell {
                 Txt(n.S("title"),15,Ink,true).Gap(0,6)),()=>SelectNode(key),Card,"Outline",11).Wide(w).Tall(h).Hint(n.S("brief"));
             paintNodes[key]=(st,pick)=>{
                 state.Text=State(st);state.Foreground=C(ColorOf(st));
-                node.Background=C(pick?"NodeFocus":Card);node.BorderBrush=C(pick?Wine:"Outline");
+                node.Background=C(pick?"NodeFocus":Card);node.BorderBrush=C(st is "returned" or "rejected"?"Danger":pick?Wine:"Outline");
             };
             Canvas.SetLeft(node,p.X-w/2);Canvas.SetTop(node,p.Y);world.Put(node);
         }
     }
     FrameworkElement Detail(JsonNode n){
-        string st=n.S("state"),key=n.S("id");
+        string st=VisualState(n),key=n.S("id");
         var result=n["result"];
-        var p=V(Row(null,Txt("任务详情",12.5,Muted),Ui.Tag(State(st),st=="done")),Txt(n.S("title"),17,Ink,true,true).Gap(0,13,0,8),
-            H(Ui.Icon(RoleIcon(n.S("role")),17,Wine),Txt(Role(n.S("role")),13,Wine,true).Gap(7)),Rule().Gap(0,17,0,3));
-        void Add(string name,string value){if(value!="")p.Put(Label(name),Desc(value));}
+        var p=V(Row(null,Txt("任务详情",12.5,Muted),Ui.Tag(State(st),st=="passed")),Txt(n.S("title"),17,Ink,true,true).Gap(0,13,0,8),
+            H(Ui.Icon(RoleIcon(n.S("role")),17,Wine),Txt(Role(n.S("role")),13,Wine,true).Gap(7)));
+        var issues=project["quality"].A("issues").Where(i=>key=="review"||i.S("task")==key).ToList();
+        if(issues.Count>0&&selected!=""){
+            p.Put(Btn($"查看 {issues.Count} 项问题",()=>Diagnostics(project,key),"shield-check","rose").Gap(0,12));
+            if(st=="returned")p.Put(Btn("退回此任务",()=>ReturnTask(false,key),"undo-2").Gap(0,7));
+        }
+        p.Put(Btn("询问"+Role(n.S("role")),()=>Discuss(project,n.S("role"),key),"send","bare").Gap(0,5));
+        var next=NextModel(n.S("role"))+" · "+NextEffort(n.S("role"));
+        var last=ModelName(n.S("requested_model"))+(n["requested_effort"]==null?"":" · "+EffortName(n.S("requested_effort")));
+        if(st!="pending")p.Put(Txt("请求模型    "+last,12,Muted,false,true).Gap(0,8));
+        if(st=="pending"||st is "failed" or "clarifying"&&next!=last)
+            p.Put(Txt("下次模型    "+next,12,Muted,false,true).Gap(0,8));
+        p.Put(Rule().Gap(0,14,0,3));
+        void Add(string name,string value){if(value!="")p.Put(Label(name),Fold(value,66));}
         if(key=="plan"&&project.S("status")=="clarifying"){
             p.Put(Label("请补充以下需求"));
-            foreach(var q in project.A("questions"))p.Put(Desc(q.S("question")));
+            foreach(var q in project.A("questions"))p.Put(QuestionText(q.S("question")).Gap(0,6));
             p.Put(Btn("答复架构师",Clarify,"send","primary").Gap(0,8,0,10));
         }
         Add("执行错误",n.S("error"));
@@ -210,8 +263,9 @@ public partial class Shell {
         if(n.A("paths").Count>0)p.Put(Label("负责文件"),Mono(string.Join("\n",n.Keys("paths"))));
         Add("已用技能",Join(n.Keys("used_skills")));
         if(key=="plan")Add("接口约定",project.S("contract"));
+        if(selected!=""||st!="rejected"){
         Add("交付说明",result.S("summary"));Add("验证记录",result.S("verification"));Add("风险",result.S("risks"));Add("仍需验证",result.S("pending"));
-        foreach(var issue in result.A("issues"))Add(issue.S("task")+"  审查意见",issue.S("reason")+"\n"+issue.S("fix"));
+        }
         if(result?["suggestion"] is JsonNode s){
             Add("工具建议",s.S("reason"));p.Put(Btn("核对工具参数",()=>Operation(s.S("action"),s.Keys("values")),"sliders-horizontal").Gap(0,8));
         }

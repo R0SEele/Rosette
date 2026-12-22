@@ -18,6 +18,19 @@ public partial class Shell {
         var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(bmp));
         using var file=File.Create(Path.Combine(test,name+".png"));enc.Save(file);
     }
+    void CompanionShot(string name,Companion window){
+        window.UpdateLayout();
+        var bmp=new RenderTargetBitmap((int)window.Width*2,(int)window.Height*2,192,192,PixelFormats.Pbgra32);
+        bmp.Render((Visual)window.Content);
+        var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bmp));
+        using var file=File.Create(Path.Combine(test,name+".png"));encoder.Save(file);
+    }
+    ComboBox Level(string role="")=>Descendants<ComboBox>(Sheet).Single(c=>c.Tag as string=="effort:"+role);
+    void PickEffort(string role,string id){
+        var picker=Level(role);
+        picker.SelectedItem=picker.Items.OfType<ComboBoxItem>().Single(i=>i.Tag as string==id);
+        UpdateLayout();
+    }
     async Task ClickTest(string label){
         UpdateLayout();
         var b=Descendants<Button>(Sheet).First(b=>Descendants<TextBlock>(b).Any(t=>t.Text==label));
@@ -28,6 +41,21 @@ public partial class Shell {
     async Task IdleTest(){
         for(int i=0;busy&&i<300;i++)await Task.Delay(50);
         Expect(!busy&&!File.Exists(Path.Combine(test,"ui-errors.txt")),"Action failed: "+Message.Text);
+    }
+    IEnumerable<ComboBox> OtherOptions()=>Descendants<ComboBox>(Sheet).Where(c=>c.Tag==null);
+    ComboBox ModelPicker(string role="")=>Descendants<ComboBox>(Sheet).Single(c=>c.Tag as string=="model:"+role);
+    async Task WaitModels(){
+        for(int i=0;i<100;i++){
+            UpdateLayout();
+            if(Descendants<Button>(Sheet).Any(b=>b.IsEnabled&&Descendants<TextBlock>(b).Any(t=>t.Text=="刷新列表")))return;
+            await Task.Delay(20);
+        }
+        throw new TimeoutException("model list");
+    }
+    void PickModel(string role,string id){
+        var picker=ModelPicker(role);
+        picker.SelectedItem=picker.Items.OfType<ComboBoxItem>().Single(i=>i.Tag as string==id);
+        UpdateLayout();
     }
     void ToggleTheme(){
         ((Button)ThemeControl.Content).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -48,9 +76,17 @@ public partial class Shell {
         Expect(Scheduler.Select(queue,0).Select(x=>x.task).SequenceEqual(["1","4","2"]),"rotation or dependency failure");
         queue[0]["limit"]=1;
         Expect(Scheduler.Select(queue,1).Select(x=>x.task).SequenceEqual(["4","1"]),"project concurrency failure");
-        Expect(ParseRelease(JsonNode.Parse("""{"tag_name":"v1.1"}"""))==null,"same version offered");
-        var release=JsonNode.Parse("""{"tag_name":"v1.2","assets":[{"name":"Rosette-Setup.exe","size":101}]}""");
-        release["assets"][0]["browser_download_url"]=Repo+"/releases/download/v1.2/Rosette-Setup.exe";
+        Expect(ParseRelease(JsonNode.Parse("""{"tag_name":"v1.4.0"}"""))==null,"same version offered");
+        var release=JsonNode.Parse("""{"tag_name":"v1.5","assets":[{"name":"Rosette-Setup.exe","size":101}]}""");
+        release["assets"][0]["browser_download_url"]=Repo+"/releases/download/v1.5/Rosette-Setup.exe";
+        Expect(NewVersion(release)!=null,"missing installer suppressed release notice");
+        foreach(var flag in new[]{"draft","prerelease"}){
+            release[flag]=true;
+            try{NewVersion(release);throw new Exception("non-public release advertised");}catch(InvalidDataException){}
+            release[flag]=false;
+        }
+        EnableChecks(true);Expect(File.Exists(AutoMarker),"update opt-in");EnableChecks(false);
+        Expect(!File.Exists(AutoMarker),"update opt-out");
         try{ParseRelease(release);throw new Exception("missing digest accepted");}catch(InvalidDataException){}
         release["assets"][0]["digest"]="sha256:"+new string('a',64);
         Expect(ParseRelease(release).Size==101,"release not detected");
@@ -67,7 +103,7 @@ public partial class Shell {
         Welcome();await Snap("welcome");await ClickTest("完成设置");
         Go("templates");EditTemplate("","评审纪要","# {{项目名称}}\\n\\n{{实现路线}}");
         await ClickTest("保存模板");ToastHost.Visibility=Visibility.Collapsed;await Snap("templates");
-        Expect(meta.Map("templates").Count()==5,"template not saved");Go("home");
+        Expect(meta.Map("templates").Any(t=>t.Value.S("name")=="评审纪要"),"template not saved");Go("home");
         await Snap("home");
         var editor=goalBox;
         editor.Text="保留输入";editor.CaretIndex=2;
@@ -76,40 +112,101 @@ public partial class Shell {
         Expect(JsonNode.Parse(File.ReadAllText(preferences)).S("theme")=="dark","theme not saved");
         editor.Text="";
         await Snap("home-dark");
-        Settings();await Snap("settings-dark");
-        var prefs=Descendants<ComboBox>(Sheet).ToArray();
+        Settings();await WaitModels();
+        Expect(ModelPicker().Key()=="","missing Codex default");
+        PickModel("","demo-standard");
+        PickEffort("","medium");
+        showStrip.IsChecked=showPet.IsChecked=true;
+        await Snap("settings-dark");
+        var prefs=OtherOptions().ToArray();
         Expect(prefs[0].Key()=="dark"&&prefs[1].Key()=="100","settings do not reflect active theme");
         prefs[0].SelectedIndex=0;await ClickTest("保存");
-        Expect(!dark&&editor==goalBox,"theme failed to restore");
+        Expect(!dark&&editor==goalBox&&meta.S("codex_model")=="demo-standard","settings lost");
+        Expect(meta.S("effort")=="medium"&&strip.IsVisible&&pet.IsVisible,"preferences or companion lost");
+        LoadCompanions();
+        Expect(companions.Strip&&companions.Pet,"widget persistence");
         SaveDisplay(true,1.1,false);
         dark=false;scale=1;yahei=true;ReadDisplay();
         Expect(dark&&scale==1.1&&!yahei,"saved display preferences not read");
         SaveDisplay(false,1,true);
         Width=950;Height=615;await Snap("small");
         Create("fpga");await Snap("compact");
-        var compactOptions=Descendants<ComboBox>(Sheet).ToArray();
+        await ClickTest("选择文档");await Snap("documents-small");
+        await ClickTest("预览模板");UpdateLayout();
+        Expect(Descendants<RichTextBox>(Sheet).Any(t=>new System.Windows.Documents.TextRange(t.Document.ContentStart,t.Document.ContentEnd).Text.Contains("{{使用步骤}}")),"template preview");
+        await ClickTest("预览模板");
+        await ClickTest("清空");await ClickTest("取消");UpdateLayout();
+        Expect(Descendants<TextBlock>(Sheet).Any(t=>t.Text=="交付文档  ·  4 份"),"cancel changed draft");
+        var compactOptions=OtherOptions().ToArray();
         Expect(compactOptions[0].Key()=="fpga"&&compactOptions[1].Items.OfType<ComboBoxItem>().All(i=>(string)i.Tag!="stm32"),"FPGA family list");
         compactOptions[0].SelectedIndex=1;UpdateLayout();
-        Expect(Descendants<ComboBox>(Sheet).Skip(1).First().Items.OfType<ComboBoxItem>().Any(i=>(string)i.Tag=="stm32"),"MCU family list");
+        Expect(OtherOptions().Skip(1).First().Items.OfType<ComboBoxItem>().Any(i=>(string)i.Tag=="stm32"),"MCU family list");
         Dismiss();
         Width=1216;Height=800;
         string dir=Path.Combine(test,"product");Directory.CreateDirectory(dir);
         draftRoot=dir;idea="开发一套数据采集系统，完成采集板、固件、上位机与验证工具。";
         Create("circuit");await ClickTest("添加模块");UpdateLayout();
-        var options=Descendants<ComboBox>(Sheet).ToList();
+        var options=OtherOptions().ToList();
         Expect(options[3].Key()=="apps","additional module");
         options[3].SelectedIndex=1;UpdateLayout();
-        var families=Descendants<ComboBox>(Sheet).Skip(4).First();
+        var families=OtherOptions().Skip(4).First();
         families.SelectedIndex=1;Expect(families.Key()=="stm32","incorrect module");
         await ClickTest("添加模块");UpdateLayout();
         var boxes=Descendants<TextBox>(Sheet).ToArray();boxes[0].Text="多通道采集系统";
-        var route=Descendants<ComboBox>(Sheet).ElementAt(5);
+        var route=OtherOptions().ElementAt(5);
         route.SelectedIndex=2;
         Expect(Descendants<TextBox>(Sheet).Any(x=>x.Text=="FreeRTOS"),"route picker");
+        Expect(ModelPicker().Key()=="demo-standard","new project lost model");
+        var perRole=Descendants<Expander>(Sheet).First();perRole.IsExpanded=true;UpdateLayout();
+        PickModel("lead","demo-pro");PickModel("review","demo-mini");
+        Expect(Level().Key()=="medium"&&!Level("review").Items.OfType<ComboBoxItem>().Any(i=>i.Tag as string=="high"),"reasoning options not filtered");
+        PickEffort("lead","high");
+        PickEffort("review","low");
+        perRole.IsExpanded=false;
+        await ClickTest("选择文档");
+        await ClickTest("硬件联调");UpdateLayout();
+        async Task Group(string name){
+            var b=Descendants<Button>(Sheet).Single(b=>b.Tag as string=="group:"+name);
+            b.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await IdleTest();UpdateLayout();
+        }
+        await Group("开发与集成");
+        var build=Descendants<CheckBox>(Sheet).Single(c=>c.Tag as string=="document:build");
+        var buildMenu=Descendants<ComboBox>(Sheet).Single(c=>c.Tag as string=="layout:build");
+        Expect(!buildMenu.IsEnabled,"unselected template enabled");
+        build.IsChecked=true;Expect(buildMenu.IsEnabled,"selected template disabled");
+        build.IsChecked=false;
+        await Snap("documents-integration");
+        await Group("项目交接");
+        var picker=Descendants<ComboBox>(Sheet).Single(c=>c.Tag as string=="layout:overview");
+        picker.SelectedIndex=1;
+        await Snap("documents");SetPalette(true);await Snap("documents-dark");SetPalette(false);
+        await ClickTest("应用选择");UpdateLayout();
+        Expect(boxes[0].Text=="多通道采集系统"&&ModelPicker().Key()=="demo-standard","draft lost after document selection");
         ToastHost.Visibility=Visibility.Collapsed;await Snap("create");
         SetPalette(true);await Snap("create-dark");SetPalette(false);
         await ClickTest("开始规划");
         await AwaitState("approval");
+        Expect(project.Map("documents").Count()==11&&project["documents"]["overview"].S("name")=="精简版","document selection not saved");
+        Expect(nodes[0].S("requested_model")=="demo-pro","lead model ignored");
+        Expect(nodes[0].S("requested_effort")=="high","architect effort ignored");
+        CompanionShot("strip",strip);CompanionShot("pet-wait",pet);
+        ShowOffer(new Version(1,4,0,0));ToastHost.Visibility=Visibility.Collapsed;
+        await Snap("update-offer");ShowOffer(null);
+        ProjectModels();await WaitModels();
+        Expect(Level("lead").Key()=="high","architect effort not retained");
+        PickModel("firmware","@manual");await ClickTest("保存模型");
+        Expect(Modal&&Message.Text.Contains("模型 ID"),"empty manual model accepted");
+        var manual=Descendants<TextBox>(Sheet).Single(t=>t.Tag as string=="manual:firmware");
+        manual.Text="demo/firmware-v2";
+        await ClickTest("刷新列表");await WaitModels();
+        Expect(manual.Text=="demo/firmware-v2"&&ModelPicker("firmware").Key()=="@manual","model refresh lost input");
+        PickModel("lead","demo-standard");
+        ToastHost.Visibility=Visibility.Collapsed;
+        await Snap("models");SetPalette(true);await Snap("models-dark");SetPalette(false);
+        await ClickTest("保存模型");
+        Expect(project["role_models"].S("firmware")=="demo/firmware-v2"&&nodes[0].S("requested_model")=="demo-pro","past model changed");
+        ToastHost.Visibility=Visibility.Collapsed;
         Expect(project.A("modules").Count==3,"modules not saved");
         Expect(nodes.Count==6&&nodes.Skip(1).All(n=>n.S("state")=="pending"),"unexpected work before confirmation");
         await Snap("flow");
@@ -144,25 +241,51 @@ public partial class Shell {
         await AwaitState("ready");
         Expect(world==runGraph,"background update recreated graph");
         Expect(nodes.All(n=>n.S("state")=="done"&&n.I("attempt")==1),"task loss or duplicate");
+        Expect(nodes[1].S("requested_model")=="demo-standard"&&nodes[2].S("requested_model")=="demo/firmware-v2"&&nodes.Last().S("requested_model")=="demo-mini","model dispatch failed");
+        Expect(nodes[1].S("requested_effort")=="medium"&&nodes.Last().S("requested_effort")=="low","per-role reasoning ignored");
         Expect(project.Map("skill_installed").Count()>=4,"missing skill assignments");
         Go("skills");await skillLoading;await Snap("installed");Go("flow");
         Expect(File.Exists(Path.Combine(project.S("delivery"),".rosette-report.json")),"no report");
+        var original=project.S("delivery");
+        Expect(File.Exists(Path.Combine(original,"docs","ASSEMBLY.md")),"missing assembly document");
+        Go("files");EditDocuments();await ClickTest("基础交接");UpdateLayout();
+        var overview=Descendants<ComboBox>(Sheet).Single(c=>c.Tag as string=="layout:overview");
+        overview.SelectedItem=overview.Items.OfType<ComboBoxItem>().Single(x=>x.Content as string=="评审纪要");
+        await ClickTest("保存选择");ToastHost.Visibility=Visibility.Collapsed;
+        Expect(project.S("delivery")!=original&&File.Exists(Path.Combine(original,"docs","ASSEMBLY.md"))&&!File.Exists(Path.Combine(project.S("delivery"),"docs","ASSEMBLY.md")),"new document copy changed old delivery");
+        Expect(project["documents"]["overview"].S("name")=="评审纪要","custom template ignored");
+        PreviewDocument("manual");await IdleTest();await Snap("manual");Dismiss();Go("flow");
         selected="review";Render();await Snap("ready");
+        ProjectModels();await WaitModels();PickModel("firmware","");PickModel("","demo-pro");
+        await ClickTest("保存模型");
         Act("revise","T2","检查采集异常");await IdleTest();await AwaitState("ready");
+        Expect(nodes[1].S("requested_model")=="demo-standard"&&nodes[2].S("requested_model")=="demo-pro","model override reset failed");
         Expect(nodes[1].I("attempt")==1&&nodes[2].I("attempt")==2&&nodes[3].I("attempt")==1&&nodes[4].I("attempt")==2&&nodes[5].I("attempt")==2,"revision scope");
         Go("lessons");
         Lesson(project.A("incidents").Single());UpdateLayout();
         Descendants<TextBox>(Sheet).Single().Text="核对采样异常时的缓冲区处理。";
         await ClickTest("保存经验");ToastHost.Visibility=Visibility.Collapsed;await Snap("lessons");
         Expect(project.A("incidents")[0].S("rule")!="","lesson not kept");
+        Go("flow");Improve();UpdateLayout();
+        Descendants<TextBox>(Sheet).Single().Text="在上位机增加串口丢帧统计";
+        await Snap("improve");await ClickTest("开始优化");await AwaitState("ready");
+        Expect(nodes[3].I("attempt")==2&&nodes[4].I("attempt")==3&&nodes[2].I("attempt")==2&&nodes.Last().S("role")=="review","wrong optimization scope");
+        await Snap("optimized");
         Go("flow");Act("accept");await IdleTest();
         Expect(project.S("status")=="done","accept");
+        CompanionShot("pet-done",pet);CompanionShot("strip-done",strip);
         Overview();await ClickTest("复制项目配置");UpdateLayout();
         Expect(Descendants<TextBox>(Sheet).Any(t=>t.Text==project.S("goal")),"clone goal");
+        Expect(ModelPicker().Key()=="demo-pro","clone model");
+        await ClickTest("选择文档");UpdateLayout();
+        Expect(Descendants<ComboBox>(Sheet).Single(c=>c.Tag as string=="layout:overview").Key().StartsWith("user-"),"clone document template");
+        await ClickTest("取消");UpdateLayout();
+        Descendants<Expander>(Sheet).First().IsExpanded=true;UpdateLayout();
+        Expect(ModelPicker("review").Key()=="demo-mini","clone review model");
         Dismiss();
         var zip=Path.Combine(test,"test.zip");
         await engine.Call("export",new{id=pid,native=zip});
-        using(var data=ZipFile.OpenRead(zip))Expect(data.Entries.Count==5,"incomplete ZIP");
+        using(var data=ZipFile.OpenRead(zip))Expect(data.Entries.Count==9&&data.GetEntry(".rosette-report.json")!=null&&data.GetEntry("README.md")!=null&&data.GetEntry("docs/USER_GUIDE.md")!=null&&data.GetEntry("docs/ASSEMBLY.md")==null,"incomplete ZIP");
         await DevicesUpdate(false);
         foreach(var id in new[]{"files","log","people","tools","space","devices"}){
             Go(id);await Snap(id);
@@ -185,12 +308,87 @@ public partial class Shell {
         await ClickTest("开始规划");await AwaitState("clarifying");
         Expect(nodes.Count==1,"premature dispatch");
         Clarify();await Snap("clarify");
+        var reply=Descendants<TextBox>(Sheet).Where(x=>!x.IsReadOnly).Last();
+        Expect(Descendants<TextBox>(Sheet).Count(x=>x.IsReadOnly)==2,"questions not selectable");
         await ClickTest("FreeRTOS");
-        Descendants<TextBox>(Sheet).Last().Text="1 kHz，误差低于 1%。";
+        var attach=(Action<Func<BitmapSource>>)reply.Tag;
+        var diagram=new DrawingVisual();
+        using(var dc=diagram.RenderOpen()){
+            dc.DrawRectangle(Brushes.White,null,new Rect(0,0,380,155));
+            var pen=new Pen(C(Wine),3);
+            for(int x=12;x<350;x+=64)dc.DrawGeometry(null,pen,Geometry.Parse($"M{x},94v-49h32v49h32"));
+            dc.DrawText(new FormattedText("1 kHz    ± 1%",System.Globalization.CultureInfo.InvariantCulture,
+                FlowDirection.LeftToRight,new Typeface("Segoe UI"),23,C(Ink),1),new Point(118,110));
+        }
+        var picture=new RenderTargetBitmap(380,155,96,96,PixelFormats.Pbgra32);picture.Render(diagram);
+        attach(()=>picture);UpdateLayout();
+        var deletePhoto=Descendants<Button>(Sheet).Single(b=>b.ToolTip as string=="移除图片");
+        deletePhoto.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));UpdateLayout();
+        Expect(!Descendants<Button>(Sheet).Any(b=>b.ToolTip as string=="移除图片"),"thumbnail was not removed");
+        attach(()=>picture);
+        await Snap("clarify-image");
         await ClickTest("提交答复");await AwaitState("approval");
         Expect(project.A("decisions").Count==2&&nodes.Skip(1).All(n=>n.I("attempt")==0),"answer or approval lost");
+        Expect(project.A("decisions")[1].A("images").Count==1,"image-only answer lost");
+        var loaded=await engine.Call("answer_image",new{id=pid,seq=1});
+        Expect(loaded.S("png").StartsWith("iVBOR")&&!project.ToJsonString().Contains("iVBOR"),"picture storage");
         Overview();await Snap("decisions");Dismiss();
-        File.WriteAllText(Path.Combine(test,"passed.txt"),"Migration, updates, welcome, templates, lessons, clarification, routes, WPF, themes, preferences, editor, scroll, graph reuse, scheduler, skills, approval, handoffs, review, revision, export, restore, purge OK");
+        Go("tools");ScanFolders();await Snap("scan");await ClickTest("保存并扫描");
+        Go("home");idea="协同验证 11 个岗位";team="manual";Create("general");
+        await ClickTest("全选岗位");
+        var picked=Descendants<TextBlock>(Sheet).Single(b=>b.Text=="已选 11 / 11");
+        picked.BringIntoView();Descendants<ScrollViewer>(Sheet).First().ScrollToBottom();await Snap("team");
+        await ClickTest("开始规划");await AwaitState("approval");
+        Expect(nodes.Count==13&&nodes[11].S("id")=="T11","full team lost tasks");
+        await Snap("team-flow");
+        WindowState=WindowState.Minimized;
+        await Poll();
+        Expect(strip.IsVisible&&pet.IsVisible,"companions minimized with main window");
+        WindowState=WindowState.Normal;
+        SaveCompanions(companions with{Strip=false});
+        Expect(strip==null&&pet.IsVisible,"hiding strip removed pet");
+        SaveCompanions(companions with{Pet=false});Expect(pet==null,"pet did not close");
+        Go("home");idea="离线验证高云交付";team="auto";draftRoot=dir;Create("fpga");
+        UpdateLayout();
+        var family=OtherOptions().ElementAt(1);
+        family.SelectedItem=family.Items.OfType<ComboBoxItem>().Single(i=>i.Tag as string=="gowin");
+        await ClickTest("开始规划");await AwaitState("approval");
+        Approve();await IdleTest();await ClickTest("确认派工");
+        for(int i=0;i<90&&VisualState(nodes[1])!="fixing";i++){await Task.Delay(100);await Refresh(false);}
+        Expect(DisplayStage(project)=="repairing"&&ProgressText().Contains("自动复审")&&project.S("delivery")=="","automated repair missing");
+        await Snap("auto-repair");
+        await AwaitState("ready");
+        Expect(nodes[1].I("attempt")==2&&nodes.Last().I("attempt")==2&&project["repair"].I("round")==1,"repair did not reach re-review");
+        Expect(DisplayStage(project)=="build"&&project.S("delivery")=="","incomplete release was published");
+        Expect(Directory.Exists(project.S("build_input"))&&File.Exists(Path.Combine(project.S("build_input"),"fpga","design.gprj")),"no build inputs");
+        Diagnostics(project);await Snap("diagnostics");Dismiss();
+        Expect(!project["quality"].B("can_accept")&&!Descendants<TextBlock>(Body).Any(t=>t.Text=="确认验收"),"missing output allowed");
+        await Snap("delivery-blocked");
+        Discuss(project,"fpga","T1");await IdleTest();await ClickTest("为什么不能烧录？");await ClickTest("发送问题");
+        for(int i=0;i<50&&!Descendants<RichTextBox>(Sheet).Any();i++){UpdateLayout();await Task.Delay(45);}
+        Expect(Descendants<RichTextBox>(Sheet).Any(),"missing Q&A reply");
+        await Snap("consultation");Dismiss();
+        InspectPackage(zip);await IdleTest();await Snap("check-package");Dismiss();
+        if(Environment.GetEnvironmentVariable("ROSETTE_TEST_PACKAGE") is string sample){
+            InspectPackage(sample);await IdleTest();await Snap("external");
+            var firstIssue=Descendants<Expander>(Sheet).First();
+            firstIssue.IsExpanded=true;await Snap("external-issue");
+            await ClickTest("tb_optics_core.v");await ClickTest("返回");
+            await ClickTest("README.md");await Snap("external-reading");SetPalette(true);await Snap("external-dark");SetPalette(false);
+            var outline=Descendants<ComboBox>(Sheet).Single(c=>c.Tag as string=="outline");
+            outline.SelectedIndex=outline.Items.Count-1;await Snap("jump");
+            Expect(Descendants<RichTextBox>(Sheet).First().VerticalOffset>0,"outline did not move");
+            await ClickTest("源码");Expect(Descendants<TextBox>(Sheet).Any(t=>t.Text.Contains("# ")),"source mode lost");
+            await ClickTest("阅读");await ClickTest("返回");await ClickTest("问负责人");await Snap("external-question");Dismiss();
+            InspectPackage(sample);await IdleTest();await ClickTest("接手修复");await Snap("take-over");
+            Descendants<TextBox>(Sheet).First().Text=dir;
+            await ClickTest("建立修复副本");await AwaitState("approval");
+            Expect(project.B("adopted")&&nodes[6].S("state")=="pending"&&nodes[6].A("review_notes").Count==5,"legacy repair routing lost");
+            await Snap("repair-copy");
+        }
+        PreviewText("排版验证","sample.md","# 快速检查\n\n> **构建状态** 尚未验证\n\n| 项目 | 结果 |\n| --- | --- |\n| 审查 | 待处理 |\n| 时钟 | 待确认 |\n\n- [x] 已提交源码\n- [ ] 核对时序\n\n~~~verilog\nmodule demo; endmodule\n~~~");
+        await Snap("reading-table");Expect(Descendants<RichTextBox>(Sheet).First().Document.Blocks.OfType<System.Windows.Documents.Table>().Any(),"table not rendered");Dismiss();
+        File.WriteAllText(Path.Combine(test,"passed.txt"),"Automatic repair, independent re-review, delivery gates, revisions, archived project inspection, consultation, Markdown, companions, offer badge, image-only reply, scan, reasoning, document picker, presets, templates, previews, copy, models, overrides, refresh, migration, updates, welcome, lessons, clarification, routes, WPF, themes, preferences, editor, scroll, graph reuse, scheduler, skills, approval, handoffs, review, revision, export, restore, purge OK");
         Close();
     }
 }

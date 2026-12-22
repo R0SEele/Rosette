@@ -11,13 +11,42 @@ public partial class Shell {
     const string Latest="https://api.github.com/repos/R0SEele/Rosette/releases/latest";
     static readonly HttpClient client=new(){Timeout=TimeSpan.FromMinutes(8)};
     internal record ReleaseInfo(Version Version,string Url,string Sha,long Size);
-    internal static ReleaseInfo ParseRelease(JsonNode data){
+    readonly DispatcherTimer updateTimer=new(){Interval=TimeSpan.FromHours(12)};
+    Version offered;
+    string updateStatus="启动后及每 12 小时检查公开正式版。仅在确认后下载。";
+    TextBlock updateInfo;
+    void EnableChecks(bool enabled){
+        if(enabled)File.WriteAllText(AutoMarker,"1");
+        else File.Delete(AutoMarker);
+        ScheduleChecks();
+    }
+    void ScheduleChecks(){
+        if(!File.Exists(AutoMarker)){updateTimer.Stop();return;}
+        if(updateTimer.IsEnabled||test!=null)return;
+        updateTimer.Start();
+        _=CheckUpdates(false);
+    }
+    void ShowOffer(Version version){
+        var changed=offered!=version;
+        offered=version;
+        updateStatus=DateTime.Now.ToString("MM/dd HH:mm")+(version==null?" 已是最新正式版。":" 发现新版本 "+version.ToString(3));
+        if(updateInfo!=null)updateInfo.Text=updateStatus;
+        if(!changed)return;
+        Sidebar();
+        if(version!=null&&!Modal)Notice("发现 Rosette "+version.ToString(3)+"，可从左下角查看。");
+    }
+    internal static Version NewVersion(JsonNode data){
         var tag=data.S("tag_name");
         if(data.B("prerelease")||data.B("draft")||!tag.StartsWith('v')||!Version.TryParse(tag[1..],out var version))
             throw new InvalidDataException("没有可用的正式版本。");
         var current=typeof(Shell).Assembly.GetName().Version;
         version=new Version(version.Major,version.Minor,Math.Max(0,version.Build),Math.Max(0,version.Revision));
-        if(version<=current)return null;
+        return version>current?version:null;
+    }
+    internal static ReleaseInfo ParseRelease(JsonNode data){
+        var version=NewVersion(data);
+        if(version==null)return null;
+        var tag=data.S("tag_name");
         var url=Repo+"/releases/download/"+tag+"/Rosette-Setup.exe";
         var file=data.A("assets").FirstOrDefault(a=>a.S("browser_download_url")==url&&a.S("name")=="Rosette-Setup.exe");
         var digest=file.S("digest");
@@ -28,7 +57,7 @@ public partial class Shell {
     }
     static HttpRequestMessage Get(string url){
         var req=new HttpRequestMessage(HttpMethod.Get,url);
-        req.Headers.UserAgent.ParseAdd("Rosette-Desktop/1.1");
+        req.Headers.UserAgent.ParseAdd("Rosette-Desktop/1.4.0");
         return req;
     }
     void Releases()=>Process.Start(new ProcessStartInfo(Repo+"/releases"){UseShellExecute=true});
@@ -39,10 +68,17 @@ public partial class Shell {
             using var response=await client.SendAsync(request,timeout.Token);
             if(response.StatusCode==HttpStatusCode.NotFound)throw new InvalidOperationException("尚无公开版本，或仓库需要登录。可在浏览器中查看发布页。");
             response.EnsureSuccessStatusCode();
-            var next=ParseRelease(JsonNode.Parse(await response.Content.ReadAsStringAsync(timeout.Token)));
-            if(exiting)return;
-            if(next==null){if(manual)Notice("当前已是最新正式版。");return;}
-            if(!manual){Notice("发现新版 "+next.Version.ToString(3)+"，请在设置中检查更新。");return;}
+            var data=JsonNode.Parse(await response.Content.ReadAsStringAsync(timeout.Token));
+            if(exiting||!manual&&!File.Exists(AutoMarker))return;
+            ShowOffer(NewVersion(data));
+            if(!manual)return;
+            if(offered==null){Notice("当前已是最新正式版。");return;}
+            ReleaseInfo next;
+            try{next=ParseRelease(data);}
+            catch(InvalidDataException ex){
+                Dialog("Rosette "+offered.ToString(3),V(Desc(ex.Message),Btn("查看发布页",Releases,"arrow-up-right")));
+                return;
+            }
             Dialog("Rosette "+next.Version.ToString(3),V(Desc("安装包来自 GitHub Releases，约 "+(next.Size/1048576)+" MB。下载后会核对 SHA-256。退出 Rosette 后打开安装包升级。"),
                 Desc(Installed?"沿用原安装位置即可升级，保留个人设置和项目。":"当前为便携版。首次安装时请选择导入旧 data 文件夹。"),
                 Btn("查看发布页",Releases,"arrow-up-right")),"下载更新",()=>Run(async()=>{
@@ -58,6 +94,9 @@ public partial class Shell {
                     }catch{Dismiss();throw;}
                 }),545,"download");
         }catch(Exception ex){
+            if(exiting)return;
+            updateStatus=DateTime.Now.ToString("MM/dd HH:mm")+" 检查未成功，请核对网络和发布页权限。";
+            if(updateInfo!=null)updateInfo.Text=updateStatus;
             if(manual)Dialog("暂时无法检查更新",V(Desc(ex.Message),Btn("查看发布页",Releases,"arrow-up-right")));
         }
     }

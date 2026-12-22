@@ -23,7 +23,7 @@ public partial class Shell {
         Directory.CreateDirectory(temp);
         try{
             using(var file=File.Create(Path.Combine(temp,"Rosette.sqlite3")))original.CopyTo(file);
-            foreach(string name in new[]{"desktop.json","display.json"}){
+            foreach(string name in new[]{"desktop.json","display.json","companions.json"}){
                 var from=Path.Combine(source,name);
                 if(!File.Exists(from))continue;
                 var value=JsonNode.Parse(File.ReadAllText(from)) as JsonObject;
@@ -31,10 +31,11 @@ public partial class Shell {
                     throw new IOException("旧版设置格式不正确。");
                 File.Copy(from,Path.Combine(temp,name));
             }
+            if(File.Exists(Path.Combine(source,"update.enabled")))File.WriteAllText(Path.Combine(temp,"update.enabled"),"1");
             Directory.Move(temp,destination);
         }finally{
             if(Directory.Exists(temp)){
-                foreach(string file in new[]{"desktop.json","display.json","Rosette.sqlite3"})File.Delete(Path.Combine(temp,file));
+                foreach(string file in new[]{"desktop.json","display.json","companions.json","Rosette.sqlite3","update.enabled"})File.Delete(Path.Combine(temp,file));
                 Directory.Delete(temp);
             }
         }
@@ -42,7 +43,7 @@ public partial class Shell {
     async Task<bool> ChooseMigration(){
         var result=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         migrationChoice=result;
-        Dialog("欢迎使用 Rosette 1.1",V(H(Mark(46),Txt("墨玫工程工作台",20,Ink,true).Gap(14)),
+        Dialog("欢迎使用 Rosette 1.4.0",V(H(Mark(46),Txt("墨玫工程工作台",20,Ink,true).Gap(14)),
             Label("首次安装"),Desc("已经用过 1.0？退出旧版后，选择旧程序旁的 data 文件夹。这里只复制项目数据库、设备与显示设置，原数据和工作区都将保留。"),
             Btn("从 1.0 导入数据",()=>{
                 var picker=new OpenFolderDialog{Title="选择原 Rosette 目录中的 data 文件夹"};
@@ -59,25 +60,24 @@ public partial class Shell {
         return true;
     }
     void Welcome(){
-        var auto=Check("启动时自动检查 GitHub 发布的新版本",File.Exists(AutoMarker));
+        var auto=Check("自动检查 GitHub 发布的新版本",File.Exists(AutoMarker));
         var path=RootPicker(meta.S("root"));
         var cli=Txt(meta.S("cli")==""?"未检测到 Codex CLI":meta.S("cli"),14,meta.S("cli")==""?Wine:Green,true);
-        var guide=V(H(Mark(44),V(Txt("准备好你的工程环境",19,Ink,true),Desc("Rosette  1.1   ·   Windows x64")).Gap(14)),
+        var guide=V(H(Mark(44),V(Txt("准备好你的工程环境",19,Ink,true),Desc("Rosette  1.4.0   ·   Windows x64")).Gap(14)),
             Rule().Gap(0,15),Label("本机执行服务"),Row(null,cli,Btn("重新检测",()=>Run(async()=>{
-                meta=await engine.Call("rescan_cli");cli.Text=meta.S("cli")==""?"未检测到 Codex CLI":meta.S("cli");
+                meta=await engine.Call("rescan_cli");modelCatalog=null;cli.Text=meta.S("cli")==""?"未检测到 Codex CLI":meta.S("cli");
                 cli.Foreground=C(meta.S("cli")==""?Wine:Green);Sidebar();
             }),"refresh-cw")),Desc("请在本机安装并登录 Codex CLI。检测仅检查程序版本，实际规划和执行会使用你的账户额度。"),
             Label("默认产品工作区（可稍后设置）"),path.widget,Desc("每个产品使用独立文件夹。专业软件可在「软件支持」中扫描或手动添加。"),
-            Rule().Gap(0,15),auto.Gap(0,16),Desc("仅向 GitHub 查询 Rosette 的公开版本，下载前会征求确认。"),
+            Rule().Gap(0,15),auto.Gap(0,16),Desc("启动后及每 12 小时查询 Rosette 的公开正式版，下载前会征求确认。"),
             Label("本机数据位置"),Mono(DataFolder));
         Dialog("启动向导",guide,"完成设置",()=>Run(async()=>{
             if(path.field.Text!=""&&path.field.Text!=meta.S("root")){
                 meta=await engine.Call("workspace",new{root=path.field.Text,modules=meta["modules"]});
                 draftRoot=meta.S("root");
             }
-            if(auto.IsChecked==true)File.WriteAllText(AutoMarker,"1");
-            else File.Delete(AutoMarker);
-            File.WriteAllText(WelcomeMarker,"1.1");
+            EnableChecks(auto.IsChecked==true);
+            File.WriteAllText(WelcomeMarker,"1.4.0");
             Dismiss();Render();Notice("设置已保存，可从左下角再次打开启动向导。");
         }),626);
     }

@@ -67,7 +67,7 @@ class Test(unittest.TestCase):
         self.engine.execute=response
         self.engine.action(self.pid,"resume",{})
         p=self.wait("ready")
-        self.assertEqual([n["attempt"] for n in p["nodes"]],[1,2,1,1,1])
+        self.assertEqual([n["attempt"] for n in p["nodes"]],[1,4,1,1,1])
     def test_blocked_review(self):
         def reject(p,n,*args):
             if n["id"]=="review":return dict(summary="review",passed=False,issues=[dict(task="T1",reason="units",fix="mm")],pending="")

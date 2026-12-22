@@ -15,7 +15,7 @@ public partial class Shell {
     readonly Dictionary<string,TextBlock> recentStatus=new();
     void UpdateRecentProjects(){
         foreach(var p in projects)
-            if(recentStatus.TryGetValue(p.S("id"),out var label))label.Text=State(p.S("status"));
+            if(recentStatus.TryGetValue(p.S("id"),out var label))label.Text=ProjectState(p);
     }
     // A fine line ornament for the home page. Keep the application mark monochrome.
     static FrameworkElement Petals(){
@@ -75,7 +75,7 @@ public partial class Shell {
             recent.Put(Label("最近项目").Gap(0,27,0,7),Rule());
             foreach(var it in projects.Take(4)){
                 var id=it.S("id");
-                recentStatus[id]=Txt(State(it.S("status")),12,Wine);
+                recentStatus[id]=Txt(ProjectState(it),12,Wine);
                 recent.Put(Tap(Row(Ui.Icon("workflow",17,Muted).Gap(0,0,11),Txt(it.S("title"),14),H(recentStatus[id],Ui.Icon("chevron-right",15,Muted).Gap(13))),()=>Run(async()=>{page="flow";await Refresh(true,id);}),pad:11),Rule());
             }
         }
@@ -89,9 +89,11 @@ public partial class Shell {
         inner.MaxWidth=800;
         homePage=Box(inner,"Transparent");FitHome();return Scroll(homePage);
     }
-    (FrameworkElement widget,Func<object[]> read) Modules(string preset=null,JsonNode source=null){
+    (FrameworkElement widget,Func<object[]> read) Modules(string preset=null,JsonNode source=null,Action<bool> targets=null){
         var host=V();
         var fields=new List<Func<object>>();
+        var families=new List<Func<string>>();
+        void UpdateTargets()=>targets?.Invoke(families.Any(f=>f()=="gowin"));
         void Add(string kind,string family,string value,string routeText="",string toolText=""){
             if(fields.Count>=12){Notice("一个产品最多包含 12 个模块。");return;}
             var cat=Select(meta.Keys("type_order").Select(k=>(k,Kind(k))),kind).Wide(184);
@@ -102,13 +104,25 @@ public partial class Shell {
             var hint=Txt("",12,Muted,false,true);
             var picker=new ContentControl{HorizontalContentAlignment=HorizontalAlignment.Stretch}.Wide(100);
             ComboBox series=null;
+            var chooseTool=Btn("",()=>{
+                var menu=new ContextMenu{PlacementTarget=tool,Placement=PlacementMode.Bottom,MaxHeight=300};
+                foreach(var app in meta.Map("tools").Select(kv=>kv.Value)
+                    .Where(t=>t.S("path")!=""&&t.Keys("matches").Contains(series.Key())).OrderBy(t=>t.S("name"))){
+                    var item=new MenuItem{Header=app.S("name"),ToolTip=app.S("path")};
+                    item.Click+=(_,_)=>tool.Text=app.S("name");
+                    menu.Items.Add(item);
+                }
+                if(menu.Items.Count==0){Notice("未找到匹配的本机软件，可直接填名称或前往「软件支持」扫描。");return;}
+                menu.IsOpen=true;
+            },"chevron-down","bare").Hint("选择已检测到的兼容软件");
             void CheckTool(){
                 if(series==null)return;
                 var name=tool.Text.Trim();
                 if(name==""&&series.Key()=="gowin")name="GOWIN";
                 hint.Visibility=name==""?Visibility.Collapsed:Visibility.Visible;
-                var app=meta.Map("tools").Select(v=>v.Value).FirstOrDefault(t=>t.Keys("matches").Contains(series.Key())&&
-                    (string.Equals(name,t.S("name"),StringComparison.OrdinalIgnoreCase)||(name.Replace(" ","").ToLowerInvariant() is "gowin" or "gowineda" or "高云" or "高云eda" or "gowinfpgadesigner" or "gw_ide"&&t.S("id")=="gowin")));
+                static string Normalize(string s)=>System.Text.RegularExpressions.Regex.Replace(s,@"[\s._-]","").ToLowerInvariant();
+                var app=meta.Map("tools").Select(v=>v.Value).Where(t=>t.Keys("matches").Contains(series.Key())&&
+                    t.Keys("aliases").Append(t.S("name")).Any(a=>Normalize(a)==Normalize(name))).OrderByDescending(t=>t.S("path")!="").FirstOrDefault();
                 bool found=app.S("path")!="";
                 hint.Text=found?"已检测到 "+app.S("name")+"，请在本机核对版本和许可。":
                     "未匹配到 "+name+"。可在软件支持中绑定，或先交付源码和导入步骤。";
@@ -124,26 +138,26 @@ public partial class Shell {
                 pick.SelectionChanged+=(_,_)=>{if(pick.Key()!=""){route.Text=pick.Key();pick.SelectedIndex=0;}};
                 picker.Content=pick;pick.IsEnabled=routes.Length>0;
                 foreach(ComboBoxItem option in pick.Items)option.ToolTip=option.Content;
-                series.SelectionChanged+=(_,_)=>CheckTool();CheckTool();
+                series.SelectionChanged+=(_,_)=>{CheckTool();UpdateTargets();};CheckTool();UpdateTargets();
             }
             Fill(family);
             cat.SelectionChanged+=(_,_)=>{route.Text=tool.Text=model.Text="";Fill("");};
             Func<object> get=()=>new{kind=cat.Key(),family=series.Key(),model=model.Text,route=route.Text,tool=tool.Text};
-            fields.Add(get);
+            fields.Add(get);families.Add(()=>series.Key());UpdateTargets();
             StackPanel row=null;
             row=V(Row(H(cat,familyHost),model,Btn("",()=>{
                 if(fields.Count==1){Notice("至少保留一个模块。");return;}
-                fields.Remove(get);host.Children.Remove(row);
+                families.RemoveAt(fields.IndexOf(get));fields.Remove(get);host.Children.Remove(row);UpdateTargets();
             },"x","bare").Gap(6).Hint("移除模块")),
                 Row(H(picker,route.Wide(203).Gap(8).Hint("可手填技术路线，留空时由架构师评估或追问"),Txt("开发工具",12,Muted).Gap(14,0,9)),
-                    tool.Hint("选填软件全名，自定义软件也可以填写")).Gap(0,7,37),hint.Gap(0,6),Rule().Gap(0,10,0,9));
+                    tool.Hint("选填名称或常用简称，也可从右侧选择已检测到的软件"),chooseTool).Gap(0,7,37),hint.Gap(0,6),Rule().Gap(0,10,0,9));
             host.Put(row);
         }
         if(preset!=null)Add(preset,"","");
         else foreach(var m in (source??meta).A("modules"))Add(m.S("kind"),m.S("family"),m.S("model"),m.S("route"),m.S("tool"));
         if(fields.Count==0)Add("general","other","");
         var widget=V(Row(null,Label("产品模块"),Btn("添加模块",()=>Add("apps","",""),"plus","bare")).Gap(0,8),
-            Desc("路线可选择或手填。工具可填软件全名。留空时由架构师评估，关键条件不清时会先追问。"),
+            Desc("路线可选择或手填。工具可选本机软件或手填名称。留空时由架构师评估，关键条件不清时会先追问。"),
             H(Txt("工程类型",12,Muted).Wide(192),Txt("系列或方向",12,Muted).Wide(191),Txt("型号或模块名称（可选）",12,Muted)).Gap(0,2,0,6),host);
         return(widget,()=>fields.Select(f=>f()).ToArray());
     }
@@ -155,15 +169,24 @@ public partial class Shell {
         var title=Input(source.S("title"),1,52);
         var goal=Input(source==null?idea:source.S("goal"),3,8000);
         var dir=RootPicker(source!=null?source.S("workspace"):draftRoot==""?meta.S("root"):draftRoot);
-        var mod=Modules(preset,source);
-        var layouts=meta.Map("templates").ToList();
-        var same=layouts.FirstOrDefault(t=>JsonNode.DeepEquals(t.Value,source?["template"])).Key;
-        var layout=Select(layouts.Select(t=>(t.Key,t.Value.S("name"))),same).Wide(198);
+        var target=Select([("flash","高云工程与 .fs"),("native","高云原生工程"),("source","仅源码与文档")],source.S("target"));
+        target.Tag="target";
+        var targetRow=V(Row(null,Label("交付目标"),target.Wide(200)),Desc("可在派工时启用本机自动构建。交付位流需要核对本轮 .fs 和时序报告。"));
+        var mod=Modules(preset,source,show=>targetRow.Visibility=show?Visibility.Visible:Visibility.Collapsed);
+        var models=ModelFields(source);
+        var documents=DocumentKeys(source);
         var mode=Mode(source==null?team:source.S("mode")).Wide(150);
         var limit=Select([("1","1 项"),("2","2 项"),("3","3 项")],source==null?"2":source.S("limit")).Wide(86);
         var auto=Check("派工前自动安装所选技能",source==null||source.B("skill_auto"));
         var choices=roleIds.ToDictionary(r=>r,r=>Check(Role(r),source.S("mode")=="manual"&&source.Keys("roles").Contains(r)).Wide(156));
-        var workers=V(Desc("选择 1 至 6 个专业岗位，架构师和独立审查员始终参与。"),Wrap(choices.Values.ToArray()));
+        var count=Txt("",12,Wine,true);
+        void CountRoles()=>count.Text=$"已选 {choices.Values.Count(x=>x.IsChecked==true)} / {choices.Count}";
+        foreach(var item in choices.Values){item.Checked+=(_,_)=>CountRoles();item.Unchecked+=(_,_)=>CountRoles();}
+        CountRoles();
+        void ChooseAll(bool value){foreach(var item in choices.Values)item.IsChecked=value;}
+        var workers=V(Row(null,Desc("架构师和独立审查员另计，按依赖和并行上限执行。"),
+            H(count,Btn("全选岗位",()=>ChooseAll(true),"","bare"),Btn("清空选择",()=>ChooseAll(false),"","bare"))),
+            Wrap(choices.Values.ToArray()));
         void ToggleTeam()=>workers.Visibility=mode.Key()=="auto"?Visibility.Collapsed:Visibility.Visible;
         mode.SelectionChanged+=(_,_)=>ToggleTeam();ToggleTeam();
         var docs=V();
@@ -189,18 +212,20 @@ public partial class Shell {
         }
         dir.field.TextChanged+=(_,_)=>{docs.Children.Clear();refs.Clear();};
         var body=V(Label("项目名称（留空时从目标提取）"),title,Label("项目目标与交付要求"),goal,
-            Label("产品工作区"),dir.widget,mod.widget,Rule().Gap(0,6,0,14),
+            Label("产品工作区"),dir.widget,DocumentSelector(source,documents),models.Widget.Gap(0,10),Rule().Gap(0,10),mod.widget,
+            targetRow,Rule().Gap(0,6,0,14),
             H(mode,Txt("并行上限",13,Muted).Gap(24,0,9),limit,auto.Gap(24)),workers,
-            Row(H(Txt("文档模板",13,Ink,true).Gap(0,0,12),layout),Desc("选中模板的正文将提供给团队，确认方案后才派工。").Gap(12)).Gap(0,13,0,12),
-            source?["template"]!=null&&same==null?Desc("原模板已修改或删除，请重新选择。"):null,
+            Rule().Gap(0,14,0,12),
             new Expander{IsExpanded=refs.Count>0,Header=Txt("补充约束与参考文件",13,Ink,true),Content=V(extra.Gap(0,10),Row(null,Desc("所选资料会发给架构师、审查员和指定岗位。"),Btn("添加工作区文件",Attach,"file-plus-2")),docs)});
         Dialog(source==null?"新建项目":"复制项目配置",body,"开始规划",()=>{
             if(string.IsNullOrWhiteSpace(goal.Text)){Notice("请填写项目目标。");goal.Focus();return;}
             if(dir.field.Text.Length==0){Notice("请手动选择产品工作区。");return;}
+            if(!models.Valid())return;
             var roles=choices.Where(kv=>kv.Value.IsChecked==true).Select(kv=>kv.Key).ToArray();
-            if(mode.Key()=="manual"&&roles.Length is <1 or >6){Notice("请指定 1 至 6 个岗位。");return;}
+            if(mode.Key()=="manual"&&(roles.Length<1||roles.Length>roleIds.Length)){Notice($"请指定 1 至 {roleIds.Length} 个岗位。");return;}
             Run(async()=>{
-                var r=await engine.Call("create",new{title=title.Text,goal=goal.Text,workspace=dir.field.Text,modules=mod.read(),template=layout.Key(),mode=mode.Key(),roles,
+                var r=await engine.Call("create",new{title=title.Text,goal=goal.Text,target=targetRow.Visibility==Visibility.Visible?target.Key():"auto",workspace=dir.field.Text,modules=mod.read(),documents,source=source.S("id"),mode=mode.Key(),roles,
+                    codex_model=models.Main.Value,role_models=models.Overrides(),effort=models.Main.Effort,role_efforts=models.Efforts(),
                     limit=int.Parse(limit.Key()),rules=source?["rules"]??meta["rules"],materials=extra.Text,references=refs.Select(x=>x()).ToArray(),skill_auto=auto.IsChecked==true});
                 idea="";draftRoot=dir.field.Text;team=mode.Key();Dismiss();page="flow";await Refresh(true,r.S("id"));
             });
@@ -225,7 +250,8 @@ public partial class Shell {
         if(workspace==""){Notice("请先设置工作区。");return;}
         var native=Open(dir:workspace);if(native==null)return;
         Run(async()=>{
-            var r=await engine.Call("inspect",new{root=workspace,native});
+            var r=await engine.Call("inspect",new{root=workspace,native,reading=true});
+            if(IsMarkdown(native)){PreviewText("文档预览",r.S("name"),r.S("body"));return;}
             var list=Wrap();
             foreach(var k in r.Keys("matches"))list.Put(Btn("用 "+meta["tools"][k].S("name")+" 打开",()=>Launch(k,native),"arrow-up-right").Gap(0,8,8));
             Dialog("文件预览",V(Desc(r.S("name")),Input(r.S("body"),14,100000,true),list),width:755);

@@ -32,7 +32,7 @@ public partial class Shell:Window{
     static readonly (string id,string icon,string label)[] tabs=[
         ("home","house","项目首页"),("flow","workflow","协作画布"),("files","files","交付文件"),("log","history","运行记录"),("skills","puzzle","项目技能"),
         ("lessons","book-open","项目复盘"),("people","users-round","专业团队"),("templates","file-text","文档模板"),("tools","layers-3","软件支持"),("devices","cable","设备连接"),("space","folder-open","产品工作区"),("trash","trash-2","回收站")];
-    static string State(string s)=>s switch{"clarifying"=>"待答复","planning"=>"规划中","approval"=>"待确认方案","working"=>"执行中","ready"=>"待验收","done"=>"已完成","active"=>"进行中","paused"=>"已暂停","stopping"=>"停止中","changes"=>"待修改","failed"=>"需处理",_=>"等待中"};
+    static string State(string s)=>s switch{"fixqueued"=>"待修复","fixing"=>"修复中","assigning"=>"分配中","optimizing"=>"功能优化中","repairing"=>"自动修复中","coordinating"=>"架构师协调中","rechecking"=>"独立复审中","checking"=>"集成检查中","simulating"=>"行为仿真中","building"=>"构建中","input"=>"待补充资料","build"=>"待核对构建","limit"=>"修复已暂停","tool"=>"待配置工具","clarifying"=>"待答复","planning"=>"规划中","approval"=>"待确认方案","working"=>"执行中","ready"=>"待验收","done"=>"已验收","submitted"=>"已提交","approved"=>"已确认","planned"=>"已拟定","returned"=>"需修改","rejected"=>"未通过","passed"=>"已通过","blocked"=>"待补交付","active"=>"进行中","paused"=>"已暂停","stopping"=>"停止中","changes"=>"待修改","failed"=>"需处理",_=>"等待中"};
     string Role(string id)=>meta?["roles"]?[id]?[0].S()??id;
     string RoleIcon(string id)=>meta?["roles"]?[id]?[1].S()??"users-round";
     bool Modal=>Shade.Visibility==Visibility.Visible;
@@ -66,6 +66,7 @@ public partial class Shell:Window{
         SizeChanged+=(_,_)=>LayoutForSize();
         hide.Tick+=(_,_)=>{hide.Stop();ToastHost.Visibility=Visibility.Collapsed;};
         ticker.Tick+=async (_,_)=>await Poll();
+        updateTimer.Tick+=async (_,_)=>await CheckUpdates(false);
         PreviewKeyDown+=(_,e)=>{
             if(e.Key==Key.Escape&&Modal&&!busy){Dismiss();e.Handled=true;return;}
             if(busy||meta==null||Modal||Keyboard.Modifiers!=ModifierKeys.Control)return;
@@ -88,9 +89,9 @@ public partial class Shell:Window{
                 planning=planner.Run(stop.Token);
                 if(test!=null)await Test();
                 else{
-                    ticker.Start();
+                    LoadCompanions();ticker.Start();
                     if(!File.Exists(WelcomeMarker))Welcome();
-                    else if(File.Exists(AutoMarker))_=CheckUpdates(false);
+                    else ScheduleChecks();
                 }
             }catch(Exception ex){if(test!=null)Fail(ex);else Body.Content=Empty("无法启动执行服务",ex.Message).Gap(30,30,30,30);}
         };
@@ -127,17 +128,27 @@ public partial class Shell:Window{
                    MessageBox.Show(this,"关闭会暂停当前任务，下次可继续。确认退出？","Rosette",MessageBoxButton.YesNo)!=MessageBoxResult.Yes)return;
             }
         }catch(Exception){}finally{closing=false;}
-        exiting=true;ticker.Stop();stop.Cancel();
+        exiting=true;ticker.Stop();updateTimer.Stop();strip?.Close();pet?.Close();stop.Cancel();
         if(planning!=null)await planning;
         await Task.Run(()=>engine?.Dispose());
         _=Dispatcher.BeginInvoke(Close);
     }
     async Task Poll(){
-        if(ticking||busy||Modal||exiting||WindowState==WindowState.Minimized)return;
+        if(ticking||exiting)return;
+        var minimized=WindowState==WindowState.Minimized;
+        if((minimized||Modal||busy)&&strip==null&&pet==null)return;
         ticking=true;
         try{
+            if(Modal||busy){
+                if(IsRunning){
+                    var id=pid;
+                    var snapshot=await engine.Call("state?id="+id);
+                    if(pid==id)UpdateCompanions(snapshot["project"]);
+                }
+                return;
+            }
             if(projects.Any(p=>p.S("status") is "working" or "planning" or "stopping"))await Refresh(false);
-            if(++tick%3==1)await DevicesUpdate(false);
+            if(!minimized&&++tick%3==1)await DevicesUpdate(false);
         }catch(Exception e){Notice(e.Message);if(!engine.Connected)ticker.Stop();}
         finally{ticking=false;}
     }
@@ -152,6 +163,7 @@ public partial class Shell:Window{
         if(projects.Count==0)project=null;
         else if(r["project"]!=null)project=r["project"];
         else if(!projects.Any(p=>p.S("id")==pid)){await Refresh(true,"");return;}
+        UpdateCompanions(project);
         if(old!=pid){selected="";zoom=1;pan=new Vector();ClearSkillEdits();}
         if(force||old!=pid){Render();return;}
         if(page=="home"){UpdateRecentProjects();return;}
@@ -207,6 +219,7 @@ public partial class Shell:Window{
                 }),"Transparent",null,7).Hint(p.S("title")),Btn("",()=>TrashDialog(projects.First(t=>t.S("id")==key)),"trash-2","bare").Hint("删除项目")));
             }
         }
+        if(offered!=null)Footer.Put(Btn("新版 "+offered.ToString(3),()=>Run(()=>CheckUpdates(true)),"download","rose").Gap(0,6));
         var status=Tap(Row(Icon("square-terminal",19).Gap(0,0,11),
            V(Txt("本机 Codex",13,Ink,true),Txt(meta.S("cli")==""?"未检测到 CLI":test==null?"●  已检测到 CLI":"●  离线测试",11,meta.S("cli")==""?Wine:Green).Gap(0,3)),
            Icon("settings-2",16,Muted)),Settings,"Transparent",null,10);
@@ -218,7 +231,8 @@ public partial class Shell:Window{
         paintNodes.Clear();paintEdges.Clear();Sidebar();HeaderButtons.Children.Clear();
         string label=tabs.First(t=>t.id==page).label;
         Crumb.Content=H(Icon(tabs.First(t=>t.id==page).icon,16,Muted),Txt(label,13,Muted).Gap(9),page=="flow"&&project!=null?H(Icon("chevron-right",14,Muted).Gap(9,0,9),Txt(project.S("title"),13,Ink,true).Wide(180)):null);
-        if(page=="home")HeaderButtons.Put(Btn("显示设置",Settings,"sliders-horizontal","bare"));
+        if(page=="home")HeaderButtons.Put(Btn("检查交付包",()=>InspectPackage(),"files","rose").Gap(0,0,8),Btn("设置",Settings,"sliders-horizontal","bare"));
+        else if(page=="flow"&&project!=null)HeaderButtons.Put(Btn("询问工程师",()=>Discuss(project),"send","rose").Gap(0,0,8),Btn("模型设置",ProjectModels,"settings-2","bare").Hint("项目模型 · "+ModelName(project.S("codex_model"))));
         else if(page!="flow"&&project!=null)HeaderButtons.Put(Btn("回到画布",()=>Go("flow"),"workflow","bare"));
         UIElement main=page switch{
             "home"=>Home(),"templates"=>Templates(),"people"=>People(),"space"=>Space(),"tools"=>Tools(),"devices"=>Devices(),"trash"=>Bin(),
@@ -250,7 +264,11 @@ public partial class Shell:Window{
             };
         }
     }
-    void Dismiss(){migrationChoice?.TrySetResult(false);Sheet.Child=null;Shade.Visibility=Visibility.Collapsed;Layout.IsEnabled=true;}
+    Action restoreDraft;
+    void Dismiss(){
+        if(restoreDraft!=null){var restore=restoreDraft;restoreDraft=null;restore();return;}
+        migrationChoice?.TrySetResult(false);Sheet.Child=null;Shade.Visibility=Visibility.Collapsed;Layout.IsEnabled=true;
+    }
     void Info(string title,string body)=>Dialog(title,Input(body,14,200000,true),width:745);
     void Ask(string title,string text,string ok,Action action,bool danger=false)=>Dialog(title,Txt(text,14,Ink,false,true).Gap(0,10,0,12),ok,action,485,danger?"trash-2":"check",danger);
     string Folder(string initial){
@@ -306,10 +324,23 @@ public partial class Shell:Window{
         var sizes=Select(new[]{80,90,100,110,120}.Select(x=>(x.ToString(),x+"%")),Math.Round(scale*100).ToString());
         var face=Select([("yahei","微软雅黑 UI（推荐）"),("noto","Noto Sans SC")],yahei?"yahei":"noto");
         var theme=Select([("light","浅色"),("dark","深色")],dark?"dark":"light");
-        Dialog("显示与运行设置",V(Label("外观模式"),theme,Label("界面缩放"),sizes,Desc("100% 使用系统原生比例。小窗口会自动调整布局。"),Label("中文字体"),face,
-            Rule().Gap(0,22),H(Mark(36),V(Txt("Rosette  ·  墨玫",16,Ink,true),Desc("Windows 桌面版 1.1    /    .NET 10    /    WPF")).Gap(12)).Gap(0,20),
+        var models=ModelFields(settings:true);
+        var auto=Check("自动检查新版本",File.Exists(AutoMarker));
+        updateInfo=Desc(updateStatus);
+        Dialog("显示与运行设置",V(models.Widget.Gap(0,6),Rule().Gap(0,16),Label("外观模式"),theme,Label("界面缩放"),sizes,Desc("100% 使用系统原生比例。小窗口会自动调整布局。"),Label("中文字体"),face,
+            CompanionOptions(),Rule().Gap(0,14),H(Mark(36),V(Txt("Rosette  ·  墨玫",16,Ink,true),Desc("Windows 桌面版 1.4.0    /    .NET 10    /    WPF")).Gap(12)).Gap(0,20),
+            auto.Gap(0,14),updateInfo,
             Wrap(Btn("启动向导",Welcome,"compass").Gap(0,10,8),Btn("检查更新",()=>Run(()=>CheckUpdates(true)),"refresh-cw").Gap(0,10)),
             Label("执行环境"),Desc(meta.S("cli")+"\n最多并行 3 个任务，每项最长 20 分钟。工程工具仅在你确认后运行。")),
-            "保存",()=>SaveDisplay(theme.Key()=="dark",int.Parse(sizes.Key())/100.0,face.Key()=="yahei"),510);
+            "保存",()=>{
+                if(!models.Valid())return;
+                Run(async()=>{
+                    if(meta.S("codex_model")!=models.Main.Value||meta.S("effort")!=models.Main.Effort)
+                        meta=await engine.Call("default_model",new{codex_model=models.Main.Value,effort=models.Main.Effort});
+                    EnableChecks(auto.IsChecked==true);
+                    SaveCompanions(companions with{Strip=showStrip.IsChecked==true,Pet=showPet.IsChecked==true});
+                    SaveDisplay(theme.Key()=="dark",int.Parse(sizes.Key())/100.0,face.Key()=="yahei");
+                });
+            },708);
     }
 }

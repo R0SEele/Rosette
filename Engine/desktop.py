@@ -1,12 +1,12 @@
 """Desktop service, private UTF-8 stdio only. One instance owned by Rosette.exe."""
-import json,os,uuid,sys,re,threading,subprocess,traceback,time
+import base64,json,os,uuid,sys,re,threading,subprocess,traceback,time
 from urllib.parse import urlsplit,parse_qs
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from engine import Engine,log
 from team import ROLES,WORKERS,text,require
 import runner,devices,integrations as it,skillhub,copy
-import domains, design
+import domains, design, quality, verification, repair
 
 def snapshot(tools,platform,secondary=None,modules=None):
     def match(t):
@@ -19,6 +19,7 @@ class Desktop:
         from storage import Store
         self.store=Store(base) if managed else None
         self.engine=Engine(base,store=self.store,managed=managed)
+        self.demo=demo
         if demo:
             from fixture import simulate
             self.engine.execute=simulate
@@ -28,9 +29,46 @@ class Desktop:
         self.hardware=threading.Lock()
         self.monitor=devices.Monitor()
         self.cli=runner.version()
-        self.tools=it.discover(self.config["custom"])
+        self.scan_issues=[]
+        self.tools=it.discover(self.config["custom"],self.config.get("scan_roots",[]),self.scan_issues)
         if demo:self.cli="离线验证"
+        else:self.engine.tool_provider=lambda:verification.local_tools(self.tools)
         self.pending=0
+        self.package=None
+        self.consults={}
+
+    def consult(self,op,d):
+        key=d["id"]
+        with self.engine.lock:
+            external=bool(self.package and self.package["id"]==key)
+            source=self.package if external else self.engine.jobs.get(key)
+            require(source,"项目或交付包已关闭")
+            history=source.get("_messages",[]) if external or not self.store else self.store.conversation(key)
+            if op=="conversation":return dict(messages=history)
+            if op=="cancel_consult":
+                if token:=self.consults.get(key):token.set()
+                return {}
+            require(not self.consults,"正在回答问题，请等待答复或先停止")
+            require(external or d.get("rev")==source["rev"],"工程已变化，请刷新后再问")
+            question=text(d["question"],2000)
+            role=d["role"]
+            ctx=copy.deepcopy(source)
+            if external:ctx.update(codex_model=self.config.get("codex_model",""),effort=self.config.get("effort",""))
+            unit=dict(id="consult",role=role,question=question,history=history)
+            require(role in {"lead","review",*(n["role"] for n in ctx["nodes"])},"请选择项目内岗位")
+            token=self.consults[key]=threading.Event()
+        try:
+            result=self.engine.execute(ctx,unit,lambda msg:None,token)
+            entry=dict(role=role,question=question,answer=text(result["answer"],12000),rev=ctx.get("rev",0),time=int(time.time()*1000))
+            with self.engine.lock:
+                require(not token.is_set() and (self.package is source if external else key in self.engine.jobs),"答疑已停止或项目已关闭")
+                messages=(history+[entry])[-50:]
+                if external or not self.store:source["_messages"]=messages
+                else:self.store.save_conversation(key,messages)
+                return dict(messages=messages)
+        finally:
+            with self.engine.lock:self.consults.pop(key,None)
+
 
     def save(self):
         temp=self.file.with_suffix(".tmp")
@@ -42,7 +80,9 @@ class Desktop:
 
     def info(self):
         with self.mutex:
-            return dict(app="Rosette",roles=ROLES,workers=WORKERS,cli=self.cli,tools=self.tools,platforms=it.groups,
+            return dict(app="Rosette",roles=ROLES,workers=WORKERS,cli=self.cli,tools=self.tools,platforms=it.groups,scan_roots=self.config.get("scan_roots",[]),scan_issues=self.scan_issues,
+                        codex_model=self.config.get("codex_model",""),effort=self.config.get("effort",""),
+                        document_types=design.DOCUMENTS,document_presets=design.PRESETS,
                         routes=design.ROUTES,templates=self.templates(),fields=design.FIELDS,types=domains.TYPES,type_order=list(domains.TYPES),root=self.config["root"],platform=self.config["platform"],
                         board=self.config["board"],modules=domains.modules_for(self.config),rules=self.config.get("rules",{}))
 
@@ -50,8 +90,58 @@ class Desktop:
         parsed=urlsplit(action)
         op=parsed.path
         qs={k:v[0] for k,v in parse_qs(parsed.query).items()}
-        if op=="state":return self.engine.view(qs.get("id"),qs.get("rev"))
+        if op=="state":
+            state=self.engine.view(qs.get("id"),qs.get("rev"))
+            if state["project"]:
+                state["project"]["quality"]=state.pop("quality")
+                state["project"]["stage"]=repair.stage(state["project"])
+            return state
         if op=="info":return self.info()
+        if op=="inspect_zip":
+            import zipfile
+            try:p=quality.archive(d["native"])
+            except (OSError,zipfile.BadZipFile,KeyError,TypeError,AttributeError,UnicodeError,IndexError,RecursionError) as err:
+                raise ValueError("无法读取 Rosette 交付清单，请检查 ZIP 结构与内容") from err
+            p.update(id="zip-"+uuid.uuid4().hex,rev=0)
+            with self.engine.lock:self.package=p
+            return dict(id=p["id"],title=p["title"],quality=p["quality"],nodes=p["nodes"],
+                files=[k for k,v in p["_files"].items() if isinstance(v,str)])
+        if op=="adopt":
+            with self.engine.lock:
+                require(self.package and self.package["id"]==d["id"],"请重新选择交付包")
+                source=copy.deepcopy(self.package)
+            data=dict(title=source["title"][:45]+" · 修复",goal=source["goal"],workspace=str(it.workspace(d["workspace"])),
+                      platform=source.get("platform") or "other",secondary=source.get("secondary",[]),
+                      target=quality.target(source),codex_model=self.config.get("codex_model",""),effort=self.config.get("effort",""))
+            modules=domains.normalize(data)
+            data["materials"]="\n".join(str(q.get("question",""))+" "+str(q.get("answer","")) for q in source["decisions"] if isinstance(q,dict))[:15000]
+            data["documents"]=design.freeze({k:k for k in design.PRESETS["基础交接"]},self.templates(),None)
+            data.update(tools=snapshot(self.tools,data["platform"],data["secondary"],modules),tool_status=design.tool_status(modules,self.tools))
+            return dict(id=self.engine.adopt(source,data))
+        if op=="zip_file":
+            with self.engine.lock:
+                require(self.package and self.package["id"]==d["id"],"请重新打开交付包")
+                body=self.package["_files"].get(d["name"])
+                require(isinstance(body,str),"此文件不支持预览")
+                return dict(body=body)
+        if op in ("conversation","consult","cancel_consult"):return self.consult(op,d)
+        if op=="models":
+            if self.demo:
+                ids=["demo-standard","demo-pro","demo-mini"]
+                return dict(models=ids,capabilities={k:dict(efforts=["low","medium"]+([] if k=="demo-mini" else ["high","xhigh"]),
+                            default="medium",images=k!="demo-mini",primary=k==ids[0]) for k in ids})
+            try:return runner.list_models(details=True)
+            except (OSError,ValueError,subprocess.SubprocessError):
+                return dict(models=[],error="未能读取模型列表。请检查本机 Codex 版本和登录状态，可继续使用默认设置或手填 ID。")
+        if op=="default_model":
+            with self.mutex:
+                before=self.config
+                self.config=dict(before,codex_model=runner.model_id(d["codex_model"]),effort=runner.effort_id(d.get("effort","")))
+                try:self.save()
+                except OSError:
+                    self.config=before
+                    raise
+                return self.info()
         if op=="template":
             with self.mutex:
                 library=self.config.setdefault("templates",{})
@@ -71,11 +161,21 @@ class Desktop:
         if op=="rescan_cli":
             self.cli=runner.version()
             return self.info()
-        if op=="preview_report":
+        if op=="documents":
+            with self.mutex:library=self.templates()
+            return self.engine.set_documents(d["id"],d["rev"],d["documents"],library,d.get("publish") is True)
+        if op in ("preview_report","preview_document"):
             with self.engine.lock:
                 p=self.engine.jobs[d["id"]]
                 require(p["status"] in ("ready","done","changes"),"请等待审查结束")
-                return dict(body=design.report(p))
+                kind="delivery" if op=="preview_report" else d["kind"]
+                layout=design.selected(p).get(kind)
+                require(layout,"未选择这份文档")
+                return dict(body=design.render(p,kind,layout,design.fields_for(p)))
+        if op=="answer_image":
+            with self.engine.lock:
+                require(self.store and d["id"] in self.engine.jobs and type(d["seq"]) is int,"找不到图片")
+                return dict(png=base64.b64encode(self.store.picture(d["id"],d["seq"])).decode("ascii"))
         if op=="queue":return self.engine.queue()
         if op=="dispatch":return self.engine.dispatch(d["id"],d["task"])
         if op=="rules":
@@ -92,10 +192,10 @@ class Desktop:
         if op=="skill_setup":
             return self.engine.prepare_skills(d["id"],d["rev"],d.get("choices"),d["auto"],d.get("install",True))
         if op=="action":
-            if d["op"] in ("approve","resume","revise"):
+            if d["op"] in ("approve","resume","revise","repair"):
                 with self.engine.lock:
                     p=self.engine.jobs[d["id"]]
-                    expected={"approve":("approval",),"resume":("paused","failed"),"revise":("ready","changes")}
+                    expected={"approve":("approval",),"resume":("paused","failed"),"revise":("ready","changes"),"repair":("ready","changes")}
                     require(p["status"] in expected[d["op"]] and d["rev"]==p["rev"],"项目已更新，请重新核对")
                     needed=d["op"]!="resume" or any(n["paths"] and n["state"]!="done" for n in p["nodes"])
                 if needed:
@@ -104,7 +204,7 @@ class Desktop:
                     d["rev"]=state["rev"]
             self.engine.action(d["id"],d["op"],d)
             return dict(ok=True)
-        if op=="canClose":return dict(running=bool(self.engine.active),hardware=self.hardware.locked() or bool(self.engine.maintaining))
+        if op=="canClose":return dict(running=bool(self.engine.active or self.consults),hardware=self.hardware.locked() or bool(self.engine.maintaining))
         if op=="export":
             path=Path(d["native"])
             require(path.suffix.lower()==".zip","目标文件须为 ZIP")
@@ -112,6 +212,16 @@ class Desktop:
             return dict(ok=True)
         if op=="tools":
             with self.mutex:
+                if "scan_roots" in d:
+                    roots=d["scan_roots"]
+                    require(isinstance(roots,list) and len(roots)<=8,"最多选择 8 个软件目录")
+                    paths=[]
+                    for entry in roots:
+                        path=Path(text(entry,500))
+                        require(it.local_path(path) and path!=path.parent and
+                                (entry in self.config.get("scan_roots",[]) or path.is_dir()),"请选择本机软件文件夹，不能扫描整块硬盘")
+                        if path not in paths:paths.append(path)
+                    self.config["scan_roots"]=list(map(str,paths))
                 if d.get("remove"): self.config["custom"].pop(d["remove"],None)
                 if d.get("native"):
                     path=Path(d["native"]).resolve()
@@ -124,11 +234,12 @@ class Desktop:
                         tool=dict(name=text(d["name"],70),id=key,roles=[d["role"]],platforms=[d["platform"]] if d["platform"] else [],note="手动绑定。可启动程序或传入匹配的工程文件。",ext=re.findall(r"[a-z0-9_]+",d["ext"].lower())[:24])
                     tool["path"]=str(path)
                     self.config["custom"][key]=tool
-                self.tools=it.discover(self.config["custom"])
+                self.scan_issues=[]
+                self.tools=it.discover(self.config["custom"],self.config.get("scan_roots",[]),self.scan_issues)
                 self.save()
                 with self.engine.lock:
                     for p in self.engine.jobs.values():
-                        if p["status"] not in ("approval","clarifying","failed","paused","changes") or p["id"] in self.engine.maintaining:continue
+                        if p["status"] not in ("approval","clarifying","failed","paused","changes","ready") or p["id"] in self.engine.maintaining:continue
                         modules=domains.modules_for(p)
                         status=design.tool_status(modules,self.tools)
                         library=snapshot(self.tools,p.get("platform",""),p.get("secondary"),modules)
@@ -139,14 +250,20 @@ class Desktop:
                 return self.info()
         if op=="create":
             require(self.cli,"请先配置本机 Codex CLI")
+            with self.mutex:
+                d.setdefault("codex_model",self.config.get("codex_model",""))
+                d.setdefault("effort",self.config.get("effort",""))
             modules=domains.normalize(d)
             root=it.workspace(d["workspace"])
             if d["mode"]=="auto":d["roles"]=WORKERS
             extra=d.get("secondary",[])
             require(isinstance(extra,list) and all(x in it.groups for x in extra),"附加平台不正确")
-            key=d.get("template","delivery")
-            require(key in self.templates(),"找不到所选模板")
-            d["template"]=copy.deepcopy(self.templates()[key])
+            with self.mutex:library=self.templates()
+            choices=d.get("documents",{"delivery":d["template"]} if "template" in d else {k:k for k in design.PRESETS["基础交接"]})
+            with self.engine.lock:
+                source=self.engine.jobs.get(d.get("source"))
+                d["documents"]=design.freeze(choices,library,source)
+            d["template"]=d["documents"].get("delivery",{})
             d["tool_status"]=design.tool_status(modules,self.tools)
             d["tools"]=snapshot(self.tools,d["platform"],extra,modules)
             d["workspace"]=str(root)
@@ -166,6 +283,9 @@ class Desktop:
                     if p.get("workspace")!=root:
                         p.pop("undo_remove",None)
                         p["skill_installed"]={}
+                        p.pop("build",None)
+                        p.pop("build_candidate",None)
+                        p.pop("build_input",None)
                     p["workspace"]=root
                     p.pop("delivery",None)
                     log(p,"","已指定产品工作区。旧文件保留在原目录。")
@@ -230,7 +350,11 @@ class Desktop:
             require(root,"请先设置工作区")
             file=it.inside(root,d["native"])
             matching=[k for k,t in self.tools.items() if t["path"] and it.extension(file) in t["ext"] and k not in ("mat","viv","ren","cubeide","imager")]
-            return dict(name=str(file.relative_to(root)),body=it.read_file(file),matches=matching)
+            body=it.read_file(file)
+            if file.suffix.lower() in (".md",".markdown") and d.get("reading"):
+                require(file.stat().st_size<=2_000_000,"文档超过 2 MB，请在编辑器中查看")
+                body=file.read_text(encoding="utf-8-sig",errors="replace")
+            return dict(name=str(file.relative_to(root)),body=body,matches=matching)
         if op=="open":
             t=self.tools[d["key"]]
             require(t["path"] and Path(t["path"]).is_file(),"未检测到该软件，请先指定安装路径")
@@ -252,7 +376,7 @@ class Desktop:
                 sub.mkdir(parents=True,exist_ok=True)
                 args+=["-data",str(sub)]
             elif root and t["id"]=="vscode":args.append(str(root))
-            if t["id"]=="viv" and not t["custom"]:
+            if t["id"]=="viv" and Path(t["path"]).suffix.lower()==".bat":
                 os.startfile(t["path"])
             else:subprocess.Popen(args,cwd=Path(t["path"]).parent,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             return dict(message="已请求启动 "+t["name"])
@@ -322,6 +446,8 @@ def main():
             req=json.loads(line)
             if req.get("path")=="shutdown":break
             workers.submit(answer,req)
+        with app.engine.lock:
+            for token in app.consults.values():token.set()
     app.engine.close()
     if not app.engine.active:app.store.close()
 if __name__=="__main__":main()

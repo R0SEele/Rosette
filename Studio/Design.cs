@@ -1,26 +1,92 @@
+using System.Windows.Media.Imaging;
+using Microsoft.Win32;
+
 namespace Rosette;
 
 public partial class Shell {
     FrameworkElement DesignSummary(){
-        var body=V(Label("模块与实现路线"));
+        var body=V(Label("交付目标"),Txt(project["quality"].S("target"),14,Wine,true),Label("模块与实现路线"));
         foreach(var m in project.A("modules"))
             body.Put(Desc(Join([Kind(m.S("kind")),Family(m.S("family")),m.S("model"),m.S("route"),m.S("tool")])));
         foreach(var app in project.A("tool_status")){
             var present=app.S("state")=="detected";
-            body.Put(Txt(app.S("module")+"  ·  "+app.S("name")+(present?"   已检测到":"   未检测到，先交付源码和导入步骤。可前往软件支持绑定。"),
+            body.Put(Txt(app.S("module")+"  ·  "+app.S("name")+(present?"   已检测到":"   未检测到，可前往软件支持绑定。交付要求保持不变。"),
                 13,present?Green:Wine,false,true).Gap(0,4));
         }
-        if(project["template"]!=null)body.Put(Label("文档模板"),Desc(project["template"].S("name")));
+        body.Put(ModelSummary());
+        var docs=SelectedDocuments(project).ToList();
+        body.Put(Label("交付文档  ·  "+docs.Count+" 份"),Desc(DocumentNames(docs.Select(t=>t.Key))));
         if(project.A("decisions").Count>0)body.Put(Label("已确认的需求"));
-        foreach(var q in project.A("decisions"))body.Put(Desc(q.S("question")),Txt(q.S("answer"),14,Ink,true,true));
+        foreach(var q in project.A("decisions")){
+            body.Put(Desc(q.S("question")),Txt(q.S("answer"),14,Ink,true,true));
+            var links=Wrap();
+            foreach(var num in q.A("images")){
+                var seq=num.GetValue<int>();
+                links.Put(Btn("答复图片 "+seq,()=>Run(async()=>{
+                    var r=await engine.Call("answer_image",new{id=pid,seq});
+                    using var stream=new MemoryStream(Convert.FromBase64String(r.S("png")));
+                    PreviewAnswer(BitmapFrame.Create(stream,BitmapCreateOptions.None,BitmapCacheOption.OnLoad));
+                }),"arrow-up-right","rose").Gap(0,6,6));
+            }
+            body.Put(links);
+        }
         return body;
     }
 
+    static void CheckDimensions(BitmapSource image){
+        if(image==null||image.PixelWidth>16000||image.PixelHeight>16000||(long)image.PixelHeight*image.PixelWidth>32000000)
+            throw new InvalidDataException("请选择不超过 3200 万像素的图片。");
+    }
+    static BitmapSource ReadAnswerImage(string path){
+        using var stream=File.OpenRead(path);
+        if(stream.Length>24*1024*1024)throw new InvalidDataException("源图片不能超过 24 MB。");
+        var source=BitmapDecoder.Create(stream,BitmapCreateOptions.DelayCreation,BitmapCacheOption.None).Frames[0];
+        CheckDimensions(source);
+        // Copy decoded pixels before closing the original. Do not retain file metadata.
+        return new WriteableBitmap(source);
+    }
+    static (BitmapSource preview,byte[] bytes) EncodeAnswer(BitmapSource image){
+        CheckDimensions(image);
+        var ratio=Math.Min(1,1600d/Math.Max(image.PixelWidth,image.PixelHeight));
+        if(ratio<1)image=new TransformedBitmap(image,new ScaleTransform(ratio,ratio));
+        var pixels=new WriteableBitmap(image);
+        pixels.Freeze();
+        var encoder=new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(pixels));
+        using var stream=new MemoryStream();encoder.Save(stream);
+        if(stream.Length>4*1024*1024)throw new InvalidDataException("压缩后仍超过 4 MB，请裁剪到关键区域后重试。");
+        return (pixels,stream.ToArray());
+    }
+    void PreviewAnswer(BitmapSource source){
+        var view=new Window{Owner=this,Title="答复图片 · Rosette",WindowStartupLocation=WindowStartupLocation.CenterOwner,
+            Width=Math.Min(Width*.88,Math.Max(380,source.PixelWidth+35)),Height=Math.Min(Height*.85,Math.Max(300,source.PixelHeight+60)),
+            Background=C(Paper),Content=new Image{Source=source,Stretch=Stretch.Uniform,Margin=new Thickness(10)}};
+        view.PreviewKeyDown+=(_,e)=>{if(e.Key==Key.Escape)view.Close();};
+        view.ShowDialog();
+    }
+    static TextBox QuestionText(string text){
+        var t=new TextBox{Text=text,IsReadOnly=true,TextWrapping=TextWrapping.Wrap,
+            BorderThickness=new Thickness(0),Background=Brushes.Transparent,Padding=new Thickness(0),
+            VerticalContentAlignment=VerticalAlignment.Center,FontSize=15,FontWeight=FontWeights.SemiBold};
+        return t;
+    }
+    void CopyQuestion(string text){
+        try{Clipboard.SetText(text);Notice("已复制到剪贴板。");}
+        catch(System.Runtime.InteropServices.COMException){Notice("剪贴板正在被占用，请稍后重试。");}
+    }
     void Clarify(){
         var editors=new List<TextBox>();
-        var form=V(Txt(project.S("goal"),15,Ink,true,true),Desc("第 "+project.I("rounds")+" 轮提问。选择建议或自己填写，提交后架构师将继续规划。"));
-        foreach(var q in project.A("questions")){
+        var images=new Dictionary<string,List<byte[]>>();
+        var questions=project.A("questions");
+        static string Full(JsonNode q)=>q.S("question")+"\n"+q.S("why")+
+            (q.Keys("options").Length>0?"\n建议选项  "+Join(q.Keys("options")):"");
+        var form=V(Row(null,Txt("第 "+project.I("rounds")+" 轮  ·  "+questions.Count+" 个问题",14,Ink,true),
+            Btn("复制全部问题",()=>CopyQuestion(string.Join("\n\n",questions.Select((q,i)=>$"{i+1}. {Full(q)}"))),"copy","bare")),
+            Desc("可直接粘贴截图，也可以只发图片。每题最多 3 张，每轮共 6 张。图片随项目保存在本机，仅发给架构师模型，提交前请遮挡敏感信息。"));
+        foreach(var q in questions){
             var box=Input("",2,600);
+            var key=editors.Count.ToString();
+            var photos=images[key]=[];
             editors.Add(box);
             var opts=Wrap();
             foreach(var option in q.Keys("options").Append("请架构师建议")){
@@ -30,16 +96,65 @@ public partial class Shell {
                 optionBtn.ToolTip=label;
                 opts.Put(optionBtn.Gap(0,4,8,4));
             }
-            form.Put(Rule().Gap(0,15,0,15),Txt(q.S("question"),15,Ink,true,true),Desc(q.S("why")),opts,box.Gap(0,6));
+            var thumbs=Wrap();
+            void Attach(Func<BitmapSource> source){
+                if(photos.Count>=3||images.Values.Sum(x=>x.Count)>=6){Notice("每题最多 3 张，每轮最多 6 张图片。");return;}
+                try{
+                    var (preview,bytes)=EncodeAnswer(source());
+                    photos.Add(bytes);
+                    var tile=H();
+                    var photo=new Image{Source=preview,Height=54,Width=83,Stretch=Stretch.Uniform};
+                    tile.Put(Tap(photo,()=>PreviewAnswer(preview),Paper,Line,3).Hint("查看大图"),
+                        Btn("",()=>{photos.Remove(bytes);thumbs.Children.Remove(tile);},"x","bare").Hint("移除图片"));
+                    thumbs.Put(tile.Gap(0,6,10,0));
+                }catch(InvalidDataException e){Notice(e.Message);}
+                catch(Exception){Notice("无法读取图片，请重新截图或选择 PNG、JPG、BMP 文件。");}
+            }
+            void Pick(){
+                var files=new OpenFileDialog{Filter="图片|*.png;*.jpg;*.jpeg;*.bmp",Multiselect=true};
+                if(files.ShowDialog(this)==true)foreach(string path in files.FileNames)Attach(()=>ReadAnswerImage(path));
+            }
+            bool Paste(){
+                try{
+                    if(Clipboard.ContainsImage()){
+                        Attach(()=>new FormatConvertedBitmap(Clipboard.GetImage(),PixelFormats.Bgr24,null,0));
+                        return true;
+                    }
+                    if(Clipboard.ContainsFileDropList()){
+                        var files=Clipboard.GetFileDropList().Cast<string>().Where(f=>new[]{".png",".jpg",".jpeg",".bmp"}.Contains(Path.GetExtension(f).ToLowerInvariant())).ToArray();
+                        foreach(var path in files)Attach(()=>ReadAnswerImage(path));
+                        return files.Length!=0;
+                    }
+                }catch(System.Runtime.InteropServices.COMException){Notice("剪贴板正在被占用，请重试。");}
+                return false;
+            }
+            box.PreviewKeyDown+=(_,e)=>{
+                if(e.Key==Key.V&&Keyboard.Modifiers==ModifierKeys.Control)e.Handled=Paste();
+            };
+            if(test!=null)box.Tag=(Action<Func<BitmapSource>>)Attach;
+            form.Put(Rule().Gap(0,12,0,10),
+                Row(null,QuestionText(q.S("question")),Btn("",()=>CopyQuestion(Full(q)),"copy","bare").Hint("复制本题及建议")),
+                Desc(q.S("why")),opts,box.Gap(0,6),thumbs,
+                H(Btn("选择图片",Pick,"folder-open","bare"),Btn("粘贴截图",()=>{if(!Paste())Notice("剪贴板里没有图片。");},"copy","bare"),
+                  Txt("Ctrl + V",12,Muted).Gap(4)));
         }
         Dialog("架构师需要你确认",form,"提交答复",()=>{
-            foreach(var box in editors)if(string.IsNullOrWhiteSpace(box.Text)){box.Focus();Notice("请逐项回答，也可选择请架构师建议。");return;}
-            Act("answer",notes:editors.Select((b,i)=>(b,i)).ToDictionary(x=>x.i.ToString(),x=>x.b.Text));
-        },690,"send");
+            for(int i=0;i<editors.Count;i++)if(string.IsNullOrWhiteSpace(editors[i].Text)&&images[i.ToString()].Count==0){
+                editors[i].BringIntoView();editors[i].Focus();Notice("请逐项回答，可发图片或选择请架构师建议。");return;
+            }
+            var lead=project["role_models"].S("lead");
+            if(lead=="")lead=project.S("codex_model");
+            var caps=modelCatalog?.IsCompletedSuccessfully==true?modelCatalog.Result["capabilities"]:null;
+            var model=lead!=""?caps?[lead]:caps?.AsObject().Select(c=>c.Value).FirstOrDefault(c=>c.B("primary"));
+            if(images.Values.Any(x=>x.Count>0)&&model?["images"]?.GetValue<bool>()==false){
+                Notice("架构师模型不支持图片。请先切换模型，或移除图片后用文字回复。");return;
+            }
+            Act("answer",notes:editors.Select((b,i)=>(b,i)).ToDictionary(x=>x.i.ToString(),x=>x.b.Text),images:images);
+        },720,"send");
     }
 
     FrameworkElement Templates(){
-        var list=V(PageHead("文档模板","在新建项目中选择。每个项目保留所选模板的副本，后续修改不会改变历史报告。",
+        var list=V(PageHead("文档模板","在新建项目或交付文件中为每份文档选择模板。项目保留所选版本。",
             H(Btn("导入模板",()=>{
                 var file=Open("UTF-8 模板|*.md;*.txt");
                 if(file!=null)Run(async()=>{
@@ -59,7 +174,7 @@ public partial class Shell {
                     personal?Btn("",()=>Ask("删除模板？","已创建项目会保留自己的副本。","删除模板",()=>SaveTemplate(new{key,remove=true}),true),"trash-2","bare").Hint("删除模板").Gap(6):null)));
             }
         }
-        list.Put(Desc("支持 UTF-8 编码的 .md 和 .txt。模板可以是固定正文，也可以插入项目字段。报告末尾会保留独立审查结论。").Gap(0,20));
+        list.Put(Desc("支持 UTF-8 编码的 .md 和 .txt。可插入项目字段或固定正文。工程交付报告始终保留审查结论。").Gap(0,20));
         return list;
     }
     void EditTemplate(string key,string name,string body){
@@ -74,7 +189,7 @@ public partial class Shell {
             },"","rose").Gap(0,3,6,3));
         }
         Dialog(key==""?"保存为我的模板":"编辑模板",V(Label("模板名称"),title,Label("点击字段插入光标位置"),fields,
-            Label("正文 · Markdown 或纯文本"),content,Desc("模板用于生成 REPORT.md。所选正文会提供给项目团队，请移除敏感内容。")),
+            Label("正文 · Markdown 或纯文本"),content,Desc("模板保存在本机，可用于任何交付文档。文档要点随文档类型变化，缺少依据的字段会标记待补充。")),
             "保存模板",()=>SaveTemplate(new{key,name=title.Text,body=content.Text}),735);
     }
     void SaveTemplate(object args)=>Run(async()=>{
