@@ -229,7 +229,7 @@ def publish(p):
         for f in (n.get("result") or {}).get("files",[]):
             file=inside(out,out/safe_path(f["path"]))
             file.parent.mkdir(exist_ok=True,parents=True)
-            with file.open("x",encoding="utf-8") as dest:dest.write(f["content"])
+            with file.open("x",encoding="utf-8",newline="") as dest:dest.write(f["content"])
     for path,body in docs.items():
         file=inside(out,out/path)
         file.parent.mkdir(exist_ok=True,parents=True)

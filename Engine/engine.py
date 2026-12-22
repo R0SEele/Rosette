@@ -1,6 +1,6 @@
 """Small, persistent project scheduler. Every state transition takes the same lock."""
 import copy, io, json, os, re, secrets, threading, time, zipfile
-import skillhub, design, quality, repair, verification
+import skillhub, design, quality, repair, verification, batches
 from pathlib import Path
 import runner
 from team import node, require, text, validate_plan, validate_work, validate_review, WORKERS, ROLES
@@ -95,6 +95,11 @@ class Engine:
             items=sorted(self.jobs.values(),key=lambda p:-p["created"])
             p=self.jobs.get(pid) if pid else next(iter(items),None)
             current=copy.deepcopy(p) if p and (str(p["rev"])!=rev or not pid) else None
+            if current:
+                for task in current["nodes"]:
+                    if task.get("partial"):
+                        task["batch_progress"]=batches.progress(task)
+                        task.pop("partial")
             def summary(job):
                 item={k:job[k] for k in ("id","title","status","rev")}
                 item["stage"]=repair.stage(job)
@@ -356,7 +361,7 @@ class Engine:
         require(not token.is_set(),"已停止")
         ctx["validation"]=proof
         notify("正在独立复审" if ctx.get("repair") else "正在独立审查")
-        out=self.execute(ctx,unit,notify,token)
+        out=batches.review(self.execute,ctx,unit,notify,token)
         try:
             result=validate_review(out,ctx["nodes"],design.guidance(ctx))
             need=text(out.get("needs",""),500,True)
@@ -571,7 +576,12 @@ class Engine:
                 require(status in ("failed","paused"),"当前无需重试")
                 for n in p["nodes"]:
                     if n["state"]=="failed":
+                        if "单任务交付超过" in n["error"] or "32000" in n["error"] or "单任务交付超过" in n.get("retry_hint",""):
+                            n.pop("retry_hint",None)
+                            n["small_batches"]=True
+                            log(p,n["id"],"已切换为按文件分批续做，保留已完成任务")
                         n.update(state="pending",error="",retry_count=0)
+                    n.pop("batch_run",None)
                 p["status"]="planning" if len(items)==1 else "working"
                 log(p,"","继续未完成的任务")
             elif op=="revise":
@@ -675,6 +685,7 @@ class Engine:
                     log(p,key,msg)
                     self.save(p)
         validating=False
+        partial=None
         try:
             with self.lock:
                 ctx=copy.deepcopy(p)
@@ -708,7 +719,7 @@ class Engine:
                     require(not any(k.lower().endswith((".fs",".hex")) for t in value[2] for k in t["paths"]),"位流只能由工程工具生成，禁止分派为文本文件")
                 if ctx.get("mode")=="manual":
                     require({m["role"] for m in value[2][:-1]}==set(ctx["roles"]),"架构师未覆盖所有指定岗位，已停止派工。请重试。")
-            elif key!="review":value=validate_work(out,unit)
+            elif key!="review":value,partial=batches.collect(out,unit)
             failure=None
         except Exception as e:
             if isinstance(e,(KeyError,IndexError,TypeError,AttributeError)):
@@ -720,15 +731,23 @@ class Engine:
             if key=="review":p.pop("phase",None)
             if token.is_set():
                 n.update(state="pending",error="")
-                log(p,key,"已停止，未采用本次未完成的结果")
+                log(p,key,"已停止，已保存的分批进度会在继续时使用" if n.get("partial") else "已停止，未采用本次未完成的结果")
             elif failure and (validating or "结构化结果" in failure or "审查结论" in failure or "审查意见" in failure) and n.get("retry_count",0)<repair.MAX_RETRIES:
                 n.update(state="pending",retry_count=n.get("retry_count",0)+1,retry_hint=failure)
                 design.record(p,n["role"],"重新提交 · "+key,failure)
-                log(p,key,"已请负责人按交付格式重新提交")
+                log(p,key,"已保留进度，正在请负责人重交当前批次" if n.get("partial") else "已请负责人按交付格式重新提交")
             elif failure:
                 n.update(state="failed",error=failure)
                 design.record(p,n["role"],"任务失败 · "+key,failure)
                 log(p,key,"失败 · "+failure)
+            elif partial:
+                n.update(partial=partial,state="pending",batch_run=n.get("batch_run",0)+1)
+                n.pop("retry_hint",None)
+                n.pop("retry_count",None)
+                log(p,key,batches.progress(n)+" · 待补 "+batches.pending(n)[0])
+                if n["batch_run"]>=batches.MAX_BATCHES:
+                    n.update(state="failed",error="已保存 24 批，点击继续可从原位置续写")
+                    log(p,key,n["error"])
             elif queries:
                 n["state"]="clarifying"
                 p.update(status="clarifying",questions=queries,rounds=p.get("rounds",0)+1)
@@ -762,6 +781,9 @@ class Engine:
                         n.update(state="failed",result=None,error=runner.short_error(str(err)))
                         log(p,key,"未能保存修复记录，请重试")
                 else:
+                    if n.get("partial"):
+                        log(p,key,f"已合并 {n['partial']['number']+1} 批，文件清单与归属检查通过")
+                    for field in ("partial","batch_run","small_batches"):n.pop(field,None)
                     n["result"]=value
                     n["used_skills"]=[k for k,v in ctx.get("skill_installed",{}).items() if n["role"] in v["roles"]]
                     log(p,key,f"已提交 {len(n['paths'])} 个文件，等待独立审查")

@@ -94,7 +94,7 @@ def simulate(p,tools,token,notify,proof):
         for i,(path,body) in enumerate(files.items()):
             short=f"unit{i}.v"
             names[short]=path
-            (cwd/short).write_text(body,encoding="utf8")
+            (cwd/short).write_text(body,encoding="utf8",newline="")
         def run(tool,args,default="",tb=""):
             code,log=command(bindir/tool,args,cwd,token)
             message=failure(code,log,tb)
@@ -157,7 +157,7 @@ def build(p,tools,token,notify,proof):
     inputs,script=native_recipe(p)
     notify("正在进行高云综合、布局布线与位流生成")
     folder=newdir(p["workspace"],"ToolRuns/Gowin")
-    for name,(_,body) in inputs.items():(folder/name).write_text(body,encoding="utf8")
+    for name,(_,body) in inputs.items():(folder/name).write_text(body,encoding="utf8",newline="")
     (folder/"build.tcl").write_text(script,encoding="ascii")
     code,log=command(Path(tools["gowin"])/"gw_sh.exe",["build.tcl"],folder,token,1800)
     problem=failure(code,log)

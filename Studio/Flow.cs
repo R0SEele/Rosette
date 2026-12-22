@@ -257,6 +257,7 @@ public partial class Shell {
             foreach(var q in project.A("questions"))p.Put(QuestionText(q.S("question")).Gap(0,6));
             p.Put(Btn("答复架构师",Clarify,"send","primary").Gap(0,8,0,10));
         }
+        Add("分批进度",n.S("batch_progress"));
         Add("执行错误",n.S("error"));
         Add("任务说明",n.S("brief"));Add("验收要求",n.S("check"));Add("备注",n.S("note"));
         Add("前置任务",Join(nodes.Where(m=>n.Keys("depends").Contains(m.S("id"))).Select(m=>m.S("title"))));

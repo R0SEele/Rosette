@@ -284,7 +284,8 @@ public partial class Shell {
         Go("flow");Improve();UpdateLayout();
         Descendants<TextBox>(Sheet).Single().Text="在上位机增加串口丢帧统计";
         await Snap("improve");await ClickTest("开始优化");await AwaitState("ready");
-        Expect(nodes[3].I("attempt")==2&&nodes[4].I("attempt")==3&&nodes[2].I("attempt")==2&&nodes.Last().S("role")=="review","wrong optimization scope");
+        Expect(nodes[3]["result"].A("files")[0].S("content")=="# offline test\nlost_frames = 0","incomplete batch assembly");
+        Expect(nodes[3].I("attempt")==3&&nodes[4].I("attempt")==3&&nodes[2].I("attempt")==2&&nodes.Last().S("role")=="review","wrong optimization scope");
         await Snap("optimized");
         Go("flow");Act("accept");await IdleTest();
         Expect(project.S("status")=="done","accept");

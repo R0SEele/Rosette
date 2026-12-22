@@ -55,5 +55,18 @@ Test-RosetteAssets $draft
 $published = gh api --method PATCH "repos/$repo/releases/$($draft.id)" -F draft=false -f make_latest=true | ConvertFrom-Json
 if ($LASTEXITCODE -or $published.draft -or $published.prerelease) { throw 'Publication failed' }
 Test-RosetteAssets $published
+# Verify what an unauthenticated desktop user actually receives.
+$check = Join-Path $env:RUNNER_TEMP ("Rosette-public-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $check | Out-Null
+foreach ($path in $files) {
+    $name = Split-Path $path -Leaf
+    $asset = $published.assets | Where-Object name -CEQ $name
+    $download = Join-Path $check $name
+    curl.exe -fsSL --retry 3 --retry-all-errors --max-time 120 $asset.browser_download_url -o $download
+    if ($LASTEXITCODE -or (Get-FileHash -LiteralPath $download).Hash -ne (Get-FileHash -LiteralPath $path).Hash) {
+        throw "Public download verification failed for $name"
+    }
+    Write-Output "Verified public download of $name"
+}
 Write-Output $published.html_url
 Get-Content dist/SHA256SUMS.txt

@@ -29,7 +29,7 @@ setup=out/"Rosette-Setup.exe"
 portable=out/f"Rosette-v{version}-Windows-x64.zip"
 files=["Rosette.exe","README.md","Engine/SolidPlate.exe","Engine/VERSION"]
 files += ["Engine/"+name+".py" for name in
-          "desktop design devices domains eda_pro engine fixture integrations quality repair runner skillhub storage team verification".split()]
+          "batches desktop design devices domains eda_pro engine fixture integrations quality repair runner skillhub storage team verification".split()]
 for directory in ["Engine/runtime","Engine/library","Licenses"]:
     files.extend(sorted(f.relative_to(root).as_posix() for f in (root/directory).rglob("*")
                  if f.is_file() and f.suffix.lower() in {".exe",".cat",".dll",".pyd",".zip","._pth",".txt",".md",".json"}))

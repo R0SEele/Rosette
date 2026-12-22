@@ -36,5 +36,8 @@ def simulate(p,n,notify,token):
               ".cst":'IO_LOC "clk" A1;',".sdc":"create_clock -period 20 [get_ports {clk}]"}
         files=[dict(path=k,content=data["."+k.rsplit(".",1)[-1]]) for k in n["paths"]]
     else:files=[dict(path=k,content="# offline test" if k.endswith(".py") else "offline test") for k in n["paths"]]
-    if n["id"]=="T3" and p.get("optimizing"):files[0]["content"]+="\nlost_frames = 0"
+    if n["id"]=="T3" and p.get("optimizing"):
+        if n.get("partial"):
+            files[0].update(content="\nlost_frames = 0",offset=len(files[0]["content"]),complete=True)
+        else:files[0].update(offset=0,complete=False)
     return dict(summary=n["title"],verification="仅用于离线 UI 验证",risks="",files=files)
