@@ -1,6 +1,6 @@
 """Small, persistent project scheduler. Every state transition takes the same lock."""
-import copy, io, json, os, re, secrets, threading, time, zipfile
-import skillhub, design, quality, repair, verification, batches
+import copy, io, json, os, re, secrets, threading, time, zipfile, tempfile
+import skillhub, design, quality, repair, verification, batches, shared, sessions, probes
 from pathlib import Path
 import runner
 from team import node, require, text, validate_plan, validate_work, validate_review, WORKERS, ROLES
@@ -40,7 +40,7 @@ def draft(data):
                 workspace=data.get("workspace",""),mode=mode,board=text(data.get("board",""),120,True),platform=data.get("platform",""),secondary=data.get("secondary",[]),modules=data.get("modules",[]),references=data.get("references",[]),tools=data.get("tools",{}),
                 template=data.get("template",design.BUILTINS["delivery"]),tool_status=data.get("tool_status",[]),
                 **({"documents":data["documents"]} if "documents" in data else {}),
-                questions=[],decisions=[],incidents=[],rounds=0,**model_settings(data),
+                questions=[],decisions=[],incidents=[],rounds=0,token_usage={},**model_settings(data),
                 skill_auto=bool(data.get("skill_auto",True)),skill_choices={},skill_installed={},
                 created=now(),updated=now(),status="planning",contract="",acceptance="",rev=0,events=[],nodes=[lead])
 
@@ -51,6 +51,7 @@ class Engine:
         self.root=Path(folder)
         self.root.mkdir(exist_ok=True,parents=True)
         self.execute=execute
+        self.worker=sessions.execute
         self.tool_provider=lambda:{}
         self.lock=threading.RLock()
         self.jobs={}
@@ -97,6 +98,10 @@ class Engine:
             current=copy.deepcopy(p) if p and (str(p["rev"])!=rev or not pid) else None
             if current:
                 for task in current["nodes"]:
+                    task.pop("session",None)
+                    if task.get("checkpoint"):
+                        cache=task.pop("checkpoint")
+                        task["batch_progress"]=f"独立副本已保存 {len(cache['drafts'])} 个文件"
                     if task.get("partial"):
                         task["batch_progress"]=batches.progress(task)
                         task.pop("partial")
@@ -199,6 +204,7 @@ class Engine:
                 restored=self.store.read_snapshot(pid,"remove",previous) if self.store else json.loads((self.root/pid/f"before-delete-{previous}.json").read_text("utf8"))
                 require(restored["id"]==pid and restored["rev"]==previous,"无法核对删除前版本")
                 restored.update(rev=p["rev"],events=p["events"],incidents=p.get("incidents",[]),**model_settings(p))
+                if "token_usage" in p:restored["token_usage"]=p["token_usage"]
                 if "documents" in p and design.selected(restored)!=p["documents"]:
                     restored.update(documents=p["documents"],template=p.get("template",{}))
                     restored.pop("delivery",None)
@@ -225,6 +231,13 @@ class Engine:
             names="、".join(n["title"] for n in workers if n["id"] in removed)
             p.setdefault("removed_scope",[]).extend(n["title"] for n in workers if n["id"] in removed)
             p["nodes"]=[p["nodes"][0],*keep,review]
+            if p.get("required_checks"):
+                p["required_checks"]={k:v for k,v in p["required_checks"].items()
+                                      if any(probes.applicable(k,path) for t in keep for path in t["paths"])}
+            p.pop("shared",None)
+            p["requests"]=[r for r in p.get("requests",[]) if not removed.intersection((r["from_task"],r["to"]))]
+            p["engineering_notes"]=[r for r in p.get("engineering_notes",[]) if r["task"] not in removed]
+            p["request_base"]=0
             available={t["id"] for t in skillhub.inspect_project(p)["items"]}
             p["skill_choices"]={k:v for k,v in p.get("skill_choices",{}).items() if k in available}
             p["skill_installed"]={k:v for k,v in p.get("skill_installed",{}).items() if k in available}
@@ -353,10 +366,15 @@ class Engine:
 
     def integrate(self,ctx,unit,notify,token):
         """Work on a snapshot outside the scheduler lock. Nothing is committed on cancel."""
-        tools=self.tool_provider() if ctx.get("run_tools") else {}
+        tools=self.check_tools(ctx)
         proof=verification.static(ctx)
+        if ctx.get("collaboration"):
+            count=shared.audit(ctx)
+            proof["checks"].insert(0,f"共享工程 V{ctx['share_seq']} · 已核对 {count} 个文件的内容与上游版本")
         try:verification.simulate(ctx,tools,token,notify,proof)
         except (OSError,ValueError) as e:proof["blocked"]="请核对本机仿真环境 · "+runner.short_error(str(e))
+        probes.simulation(ctx,proof)
+        probes.run(ctx,tools,token,notify,proof)
         if proof.get("blocked"):proof["simulation_block"]=True
         require(not token.is_set(),"已停止")
         ctx["validation"]=proof
@@ -532,11 +550,22 @@ class Engine:
                 p.update(candidate)
                 self.pump()
                 return
-            elif op=="lesson":
+            elif op in ("lesson","decision"):
                 require(data.get("rev")==p["rev"] and status not in ("working","planning","stopping"),"请等待任务结束或刷新项目")
-                case=next((c for c in p.get("incidents",[]) if c["id"]==data["task"]),None)
-                require(case,"没有找到该记录")
-                case["rule"]=text(data["note"],500,True)
+                scope=data.get("scope") or "related"
+                require(scope in ("project","related"),"请选择经验适用范围")
+                rule=text(data["note"],500,op=="lesson")
+                if op=="decision":
+                    task=items.get(data["task"])
+                    require(task and task["state"]=="done" and task.get("receipt",{}).get("decision"),"接口决策已变化，请刷新")
+                    require(not any(c.get("decision_key")==[task["id"],task["edition"]] for c in p.get("incidents",[])),"该决策已收录，请在复盘中编辑")
+                    design.record(p,task["role"],f"接口决策 · {task['id']} 第 {task['edition']} 版",task["receipt"]["decision"])
+                    case=p["incidents"][0]
+                    case["decision_key"]=[task["id"],task["edition"]]
+                else:
+                    case=next((c for c in p.get("incidents",[]) if c["id"]==data["task"]),None)
+                    require(case,"没有找到该记录")
+                case.update(rule=rule,scope=scope)
                 log(p,"","已保存经验规则" if case["rule"] else "已停用经验规则")
             elif op=="stop":
                 require(status in ("working","planning"),"当前没有运行中的任务")
@@ -546,14 +575,21 @@ class Engine:
                 log(p,"","正在停止本轮，已完成的交付将保留")
             elif op=="approve":
                 require(status=="approval" and data.get("rev")==p["rev"],"方案已变化，请先刷新")
+                candidate=copy.deepcopy(p)
                 notes=data.get("notes",{})
                 require(isinstance(notes,dict),"备注格式错误")
-                edits=[(n,text(notes.get(n["id"],""),1200,True)) for n in p["nodes"] if n["paths"]]
-                changed={n["id"] for n,v in edits if n["state"]=="done" and n["note"]!=v}
-                if changed:repair.invalidate(p,changed,[])
+                edits=[(n,text(notes.get(n["id"],""),1200,True)) for n in candidate["nodes"] if n["paths"]]
+                edges=shared.dependencies(candidate,data.get("dependencies") or {})
+                changed={n["id"] for n,v in edits if n["state"]=="done" and (n["note"]!=v or edges[n["id"]]!=n["depends"])}
+                shared.update_edges(candidate,edges)
+                if changed:repair.invalidate(candidate,changed,[])
                 for n,v in edits: n["note"]=v
-                p["run_tools"]=data.get("run_tools") is True
-                p["status"]="working"
+                checks=probes.policy(candidate,data.get("required_checks") or {})
+                candidate.update(required_checks=checks,run_tools=data.get("run_tools") is True,collaboration=data.get("collaboration") is True,status="working")
+                require("viv" not in checks or candidate["run_tools"],"请同时允许本机仿真")
+                if candidate["collaboration"]:shared.snapshot(candidate)
+                p.clear()
+                p.update(candidate)
                 log(p,"","方案已确认，按文件归属和依赖派工")
             elif op=="replan":
                 require(status in ("approval","ready","changes") and data.get("rev",p["rev"])==p["rev"],"当前无法重新规划")
@@ -568,12 +604,27 @@ class Engine:
                 n["previous"]={"contract":p["contract"],"acceptance":p["acceptance"],"tasks":[{k:m[k] for k in ("id","role","title","brief","paths","depends","check")} for m in p["nodes"] if m["paths"]]}
                 n.update(state="pending",note=note,result=None)
                 p.update(nodes=[n],status="planning",contract="",acceptance="")
+                for k in ("shared","requests","engineering_notes","request_base","interface_help","collaboration","required_checks"):p.pop(k,None)
                 p.update(skill_choices={},skill_installed={})
                 p.pop("removed_scope",None)
                 log(p,"plan","已提交修改意见，重新规划")
             elif op=="resume":
                 require(data.get("rev",p["rev"])==p["rev"],"项目已更新，请重新核对")
                 require(status in ("failed","paused"),"当前无需重试")
+                if p.get("interface_help"):note=text(data.get("note",""),2000)
+                if p.get("collaboration") and data.get("compatibility") is not True:
+                    shared.snapshot(p)
+                if p.get("interface_help"):
+                    p.setdefault("supplements",[]).append(note)
+                    p.pop("interface_help",None)
+                    p["request_base"]=len(p.get("requests",[]))
+                if p.get("collaboration"):
+                    if data.get("compatibility") is True:
+                        p["collaboration"]=False
+                        for task in p["nodes"]:
+                            for field in ("checkpoint","session"):task.pop(field,None)
+                        p.pop("shared",None)
+                        log(p,"","已切换兼容模式，已提交成果保留")
                 for n in p["nodes"]:
                     if n["state"]=="failed":
                         if "单任务交付超过" in n["error"] or "32000" in n["error"] or "单任务交付超过" in n.get("retry_hint",""):
@@ -593,6 +644,7 @@ class Engine:
                 issues=(items["review"]["result"] or {}).get("issues",[])
                 repair.clear(p)
                 repair.invalidate(p,{key},issues)
+                p["request_base"]=len(p.get("requests",[]))
                 items[key]["note"]=note
                 design.record(p,items[key]["role"],"人工退回 · "+key,note)
                 p["status"]="working"
@@ -634,7 +686,7 @@ class Engine:
                 self.save(p)
             if p["status"] not in ("planning","working"): continue
             done={m["id"] for m in p["nodes"] if m["state"]=="done"}
-            ready=[m for m in p["nodes"] if m["state"]=="pending" and set(m["depends"])<=done]
+            ready=[m for m in p["nodes"] if m["state"]=="pending" and (pid,m["id"]) not in self.active and set(m["depends"])<=done]
             if not running and not ready and any(n["state"]=="failed" for n in p["nodes"]):
                 p["status"]="failed"
                 log(p,"","部分任务失败，已保留成功的成果")
@@ -668,14 +720,34 @@ class Engine:
             if len(self.active)>=3 or sum(k[0]==pid for k in self.active)>=p["limit"]:return False
             n=next((t for t in p["nodes"] if t["id"]==key),None)
             done={m["id"] for m in p["nodes"] if m["state"]=="done"}
-            if not n or n["state"]!="pending" or not set(n["depends"])<=done:return False
+            if not n or (pid,key) in self.active or n["state"]!="pending" or not set(n["depends"])<=done:return False
             self.start_task(p,n)
             return True
 
+    def check_tools(self,p):
+        allowed=set(p.get("required_checks",{}))
+        if p.get("run_tools"):allowed.update(("viv","gowin"))
+        else:allowed.discard("viv")
+        return {k:v for k,v in self.tool_provider().items() if k in allowed} if allowed else {}
+
     def run(self,p,n,token):
         key=n["id"]
+        def remember(session,usage=None):
+            with self.lock:
+                if token.is_set():return
+                n["session"]=session
+                if usage:log(p,key,usage.add_to(p))
+                self.save(p)
+        def checkpoint(state):
+            with self.lock:
+                require(not token.is_set(),"已停止")
+                n["checkpoint"]=state
+                log(p,key,f"已保存独立副本 · {len(state['drafts'])} 个文件")
+                self.save(p)
         def notify(msg):
             with self.lock:
+                if isinstance(msg,runner.TurnUsage):
+                    msg=msg.add_to(p)
                 if not token.is_set():
                     if key=="review":
                         if msg.startswith("正在运行整套"):p["phase"]="simulating"
@@ -686,6 +758,9 @@ class Engine:
                     self.save(p)
         validating=False
         partial=None
+        receipt=None
+        request=None
+        clarification=None
         try:
             with self.lock:
                 ctx=copy.deepcopy(p)
@@ -703,6 +778,20 @@ class Engine:
                     validating=True
                     raise
                 out=None
+            elif unit["paths"] and ctx.get("collaboration"):
+                tools=self.check_tools(ctx)
+                unit["_xsim"]="viv" in tools
+                with tempfile.TemporaryDirectory(prefix="Rosette-"+key+"-") as folder:
+                    desk=shared.Copy(ctx,unit,folder,checkpoint,notify,token,tools)
+                    report=self.worker(desk,remember)
+                    validating=True
+                    out,receipt=desk.finish(report)
+                    if receipt is None:
+                        try:request=shared.dialogue(ctx,unit,out,self.execute,notify,token)
+                        except shared.RoundLimit as err:
+                            clarification=str(err)
+                            validating=False
+                            raise
             else:out=self.execute(ctx,unit,notify,token)
             validating=True
             queries=design.questions(out) if key=="plan" else []
@@ -719,7 +808,7 @@ class Engine:
                     require(not any(k.lower().endswith((".fs",".hex")) for t in value[2] for k in t["paths"]),"位流只能由工程工具生成，禁止分派为文本文件")
                 if ctx.get("mode")=="manual":
                     require({m["role"] for m in value[2][:-1]}==set(ctx["roles"]),"架构师未覆盖所有指定岗位，已停止派工。请重试。")
-            elif key!="review":value,partial=batches.collect(out,unit)
+            elif key!="review" and request is None:value,partial=batches.collect(out,unit)
             failure=None
         except Exception as e:
             if isinstance(e,(KeyError,IndexError,TypeError,AttributeError)):
@@ -729,13 +818,34 @@ class Engine:
             self.active.pop((p["id"],key),None)
             n["finished"]=now()
             if key=="review":p.pop("phase",None)
+            if not token.is_set() and clarification:p["interface_help"]=clarification
+            if not token.is_set() and not failure and receipt is not None:
+                try:shared.commit(p,n,value,receipt)
+                except (ValueError,OSError) as err:
+                    failure=runner.short_error(str(err))
+                    validating=False
+            if not token.is_set() and not failure and request is not None:
+                try:
+                    dirty=shared.request(p,n,request)
+                    for other in dirty:
+                        if cancel:=self.active.get((p["id"],other)):cancel.set()
+                    label={"request":"请求修改","depend":"补充依赖","ask":"已向上游核实","arbitrate":"架构师已协调"}[request["action"]]
+                    log(p,key,key+" "+label+" "+request["target"]+" · "+request["path"]+" · "+request["reason"][:160])
+                    self.save(p)
+                    self.pump()
+                    return
+                except shared.RoundLimit as err:
+                    failure=p["interface_help"]=str(err)
+                    validating=False
+                except (ValueError,TypeError,KeyError) as err:failure=runner.short_error(str(err))
             if token.is_set():
                 n.update(state="pending",error="")
-                log(p,key,"已停止，已保存的分批进度会在继续时使用" if n.get("partial") else "已停止，未采用本次未完成的结果")
+                log(p,key,"已停止，已保存的草稿会在继续时使用" if n.get("partial") or n.get("checkpoint") else "已停止，未采用本次未完成的结果")
             elif failure and (validating or "结构化结果" in failure or "审查结论" in failure or "审查意见" in failure) and n.get("retry_count",0)<repair.MAX_RETRIES:
                 n.update(state="pending",retry_count=n.get("retry_count",0)+1,retry_hint=failure)
                 design.record(p,n["role"],"重新提交 · "+key,failure)
-                log(p,key,"已保留进度，正在请负责人重交当前批次" if n.get("partial") else "已请负责人按交付格式重新提交")
+                if n["paths"] and p.get("collaboration"):log(p,key,"已请原作者继续修正 · "+failure[:130])
+                else:log(p,key,"已保留进度，正在请负责人重交当前批次" if n.get("partial") else "已请负责人按交付格式重新提交")
             elif failure:
                 n.update(state="failed",error=failure)
                 design.record(p,n["role"],"任务失败 · "+key,failure)
@@ -783,7 +893,7 @@ class Engine:
                 else:
                     if n.get("partial"):
                         log(p,key,f"已合并 {n['partial']['number']+1} 批，文件清单与归属检查通过")
-                    for field in ("partial","batch_run","small_batches"):n.pop(field,None)
+                    for field in ("partial","batch_run","small_batches","checkpoint"):n.pop(field,None)
                     n["result"]=value
                     n["used_skills"]=[k for k,v in ctx.get("skill_installed",{}).items() if n["role"] in v["roles"]]
                     log(p,key,f"已提交 {len(n['paths'])} 个文件，等待独立审查")

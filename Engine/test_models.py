@@ -119,6 +119,69 @@ pathlib.Path(sys.argv[sys.argv.index('-o')+1]).write_text('{}')
                 self.assertNotIn('model_reasoning_effort="medium"',command)
             else:self.assertIn('model_reasoning_effort="medium"',command)
 
+    def test_turn_usage_real_stdio_and_no_replay(self):
+        self.fake_cli("""
+import sys,pathlib,json
+sys.stdin.buffer.read()
+for _ in range(2):
+    print(json.dumps(dict(type='turn.completed',usage=dict(input_tokens=140,cached_input_tokens=120,
+          output_tokens=21,reasoning_output_tokens=12))))
+pathlib.Path(sys.argv[sys.argv.index('-o')+1]).write_text('{}')
+""")
+        p=draft(dict(goal="sample"))
+        reports=[]
+        runner.execute(p,p["nodes"][0],reports.append,threading.Event())
+        self.assertEqual(len(reports),1)
+        reports[0].add_to(p)
+        u=p["token_usage"]
+        self.assertEqual((u["input_tokens"],u["output_tokens"],u["cached_input_tokens"],u["reasoning_output_tokens"]),(140,21,120,12))
+
+    def test_turn_usage_missing_legacy_and_bad_counts(self):
+        p={}
+        for raw in [None,{},dict(output_tokens=7),dict(input_tokens=True,output_tokens=1),
+                    dict(input_tokens=-1,output_tokens=1),dict(input_tokens=10**40,output_tokens=3)]:
+            runner.TurnUsage.read(raw).add_to(p)
+        self.assertEqual(p["token_usage"],dict(legacy=True,missing=6))
+        runner.TurnUsage.read(dict(input_tokens=9,output_tokens=0,cached_input_tokens=10)).add_to(p)
+        self.assertEqual(p["token_usage"],dict(legacy=True,missing=6,turns=1,input_tokens=9,output_tokens=0))
+
+    def test_project_usage_persists_through_retry_parallel_review_and_consult(self):
+        from fixture import simulate
+        import time
+        app=self.app()
+        e=app.engine
+        def execute(p,n,notify,stop):
+            notify(runner.TurnUsage.read(dict(input_tokens=120,output_tokens=16,cached_input_tokens=50)))
+            if n["id"]=="T1" and n["attempt"]==1:return {}
+            return simulate(p,n,notify,stop)
+        e.execute=execute
+        key=e.create(dict(goal="sample"))
+        def run(*ids):
+            for i in ids:self.assertTrue(e.dispatch(key,i))
+            for _ in range(250):
+                with e.lock:
+                    if not e.active:return
+                time.sleep(.01)
+            self.fail("worker did not finish")
+        run("plan")
+        p=e.jobs[key]
+        e.action(key,"approve",dict(rev=p["rev"]))
+        run("T1")
+        run("T1")
+        run("T2","T3")
+        run("T4")
+        run("review")
+        self.assertEqual(p["status"],"ready")
+        rev=p["rev"]
+        answer=app.request("consult",dict(id=key,rev=rev,role="lead",question="test"))
+        self.assertEqual(answer["token_usage"]["turns"],8)
+        self.assertEqual(rev,p["rev"])
+        self.assertEqual(e.view(key)["project"]["token_usage"]["input_tokens"],960)
+        app.engine.close()
+        app.store.close()
+        restored=self.app().request("state?id="+key,{})["project"]
+        self.assertEqual(restored["token_usage"]["output_tokens"],128)
+
     def test_model_with_effort_and_attachments_reaches_child_then_cleans_up(self):
         self.fake_cli("""
 import sys,pathlib

@@ -7,11 +7,11 @@ public partial class Shell {
     JsonArray nodes=>project.A("nodes");
     IEnumerable<JsonNode> workers=>nodes.Where(n=>n.A("paths").Count!=0);
     static string Join(IEnumerable<string> xs)=>string.Join("、",xs.Where(s=>!string.IsNullOrWhiteSpace(s)));
-    void Act(string op,string task="",string note="",object notes=null,string[] affected=null,JsonNode item=null,object images=null,bool? localTools=null){
+    void Act(string op,string task="",string note="",object notes=null,string[] affected=null,JsonNode item=null,object images=null,bool? localTools=null,bool collaboration=false,object dependencies=null,bool compatibility=false,string scope=null,object requiredChecks=null){
         var key=item==null?pid:item.S("id");
         var rev=item==null?revision:item.I("rev");
         Run(async()=>{
-            var payload=new{op,id=key,rev,task,note,notes,affected,images=images??new{},confirmed=op=="purge",run_tools=localTools??project.B("run_tools")};
+            var payload=new{op,id=key,rev,task,note,notes,affected,collaboration,dependencies,compatibility,scope,required_checks=requiredChecks,images=images??new{},confirmed=op=="purge",run_tools=localTools??project.B("run_tools")};
             try{
                 if(images!=null)await Task.Run(()=>engine.Call("action",payload));
                 else await engine.Call("action",payload);
@@ -61,22 +61,74 @@ public partial class Shell {
     });
     void ApprovalForm(JsonNode data){
         var editors=new Dictionary<string,TextBox>();
-        var p=V(DesignSummary(),Label("接口约定"),Fold(project.S("contract"),240),Label("验收要求"),Fold(project.S("acceptance"),240));
-        var local=Check("运行本机 Verilog 仿真和高云构建（如适用）",!project.B("adopted"));
+        var extra=new Dictionary<string,Dictionary<string,CheckBox>>();
+        var shared=Check("共享工程与独立会话",true);
+        shared.Tag="collaboration";
+        var p=V(Row(null,Txt(project["quality"].S("target"),17,Ink,true,true),Ui.Tag(workers.Count()+" 项任务")),
+            Label("验收要求"),Fold(project.S("acceptance"),200),
+            Label("接口约定"),Fold(project.S("contract"),200),
+            Section("模块、模型与交付文档",DesignSummary()).Gap(0,12));
+        p.Put(Box(V(shared,Desc("每人只改自己的副本。下游先读前置文件，有疑问先向原作者核实。"),
+            Txt("快照存入工作区 RosetteProjects，会话由本机 Codex 保存。关闭后按文件分批交付。",13,Muted,false,true)),Paper,14,9,Line).Gap(0,12));
+        var local=Check("允许本机运行 XSim 和高云构建",!project.B("adopted"));
         bool hdl=workers.Any(n=>n.S("role")=="fpga"||n.Keys("paths").Any(k=>k.EndsWith(".v",StringComparison.OrdinalIgnoreCase)));
-        p.Put(Label("自动集成与复审"),Desc("未通过时自动交回原工程师修复，最多 5 轮。只重做受影响的任务。每次调用沿用项目模型和额度。"));
-        if(hdl)p.Put(local.Gap(0,10),Desc("使用本机 XSim 和高云 gw_sh。只在信任工具与工程来源时启用，实际烧录由你操作。"));
+        var paths=workers.SelectMany(n=>n.Keys("paths")).Select(k=>k.ToLowerInvariant()).ToList();
+        bool c=paths.Any(k=>k.StartsWith("firmware/")&&k.EndsWith(".c"));
+        bool js=paths.Any(k=>k.EndsWith(".js")||k.EndsWith(".mjs")||k.EndsWith(".cjs"));
+        bool verilog=paths.Any(k=>k.EndsWith(".v"));
+        var cpu=Select(new[]{("","不要求编译")}.Concat(new[]{"m0","m0plus","m3","m4","m7","m23","m33"}.Select(k=>("cortex-"+k,"Cortex-"+k.ToUpperInvariant().Replace("PLUS","+")))),project["required_checks"].S("arm")).Wide(162);
+        cpu.Tag="arm-target";
+        var syntax=Check("要求通过 JavaScript 语法检查",project["required_checks"].B("node"));
+        var sim=Check("要求 XSim 测试台全部通过",project["required_checks"].B("viv"));
+        void Option(string key,string title,FrameworkElement input){
+            var path=meta["checks"].S(key);
+            p.Put(Row(null,input.Mid(),Ui.Tag(path==""?title+" 未检测到":title+" 已就绪",path!="").Hint(path)).Gap(0,10));
+        }
+        p.Put(Label("自动检查与修复"),Desc("发现错误会交回负责人，最多自动修复 5 轮。仅重做受影响的任务。"));
+        if(c||js||hdl)p.Put(Desc("选定的必检项缺少工具或未通过时，项目无法验收。请只启用可信工具。"));
+        if(c){
+            Option("arm","Arm Compiler",H(Txt("固件 C 编译",14,Ink,true),cpu.Gap(12)));
+            p.Put(Desc("按指定内核逐个编译 C 文件。链接、生成固件和烧录需另行完成。"));
+        }
+        if(js)Option("node","Node.js",syntax);
+        if(hdl){
+            p.Put(local.Gap(0,10),Desc("仅处理受支持的工程。高云位流和时序需人工核对，软件不会烧录开发板。"));
+            if(verilog)Option("viv","XSim",sim);
+            sim.Checked+=(_,_)=>local.IsChecked=true;
+            local.Unchecked+=(_,_)=>sim.IsChecked=false;
+        }
+        Dictionary<string,object> Required(){
+            var checks=new Dictionary<string,object>();
+            if(c&&cpu.Key()!="")checks["arm"]=cpu.Key();
+            if(js&&syntax.IsChecked==true)checks["node"]=true;
+            if(verilog&&sim.IsChecked==true)checks["viv"]=true;
+            return checks;
+        }
         var enabled=data.A("items").Where(s=>s.B("enabled")).ToList();
         var summary=Join(enabled.Select(s=>s.S("title")+(s.S("source")=="official"&&s.S("status")=="missing"?"（联网下载）":"")));
         p.Put(Label("本轮技能"),Desc(summary==""?"未选择技能":summary));
         foreach(var n in workers){
             var note=Input(n.S("note"),1,1200);editors[n.S("id")]=note;
             p.Put(Rule().Gap(0,13),Label(n.S("id")+"   "+Role(n.S("role"))+"   /   "+n.S("title")),Fold(n.S("brief"),165),
-                Mono(Join(n.Keys("paths"))),Fold("验收    "+n.S("check"),165),Txt("派工备注（可选）",12,Muted).Gap(0,5,0,5),note);
+                Mono(Join(n.Keys("paths"))),Fold("验收    "+n.S("check"),165));
+            var inputs=extra[n.S("id")]=new();
+            var options=Wrap();
+            foreach(var source in workers.TakeWhile(x=>x!=n)){
+                var id=source.S("id");
+                bool planned=n.Keys("depends").Contains(id);
+                var option=Check(id+"  "+Brief(source.S("title"),16),planned).Hint(Join(source.Keys("paths")));
+                option.IsEnabled=!planned;
+                option.Tag="input:"+n.S("id")+":"+id;
+                if(!planned)inputs[id]=option;
+                options.Put(option.Gap(0,6,15,5));
+            }
+            if(options.Children.Count>0)p.Put(Txt("前置成果    已规划的依赖保留，可补选",12,Muted).Gap(0,8),options);
+            p.Put(Txt("派工备注（可选）",12,Muted).Gap(0,5,0,5),note);
         }
         var submit=Btn("查看技能选择",()=>{Dismiss();Go("skills");},"puzzle","bare");
         p.Put(Row(null,Desc(project.B("skill_auto")?"派工前自动安装已选技能，部分技能需联网下载。":"派工前检查所选技能，缺失时会停止派工。"),submit).Gap(0,12));
-        Dialog("确认分工与交付",p,"确认派工",()=>Act("approve",notes:editors.ToDictionary(e=>e.Key,e=>e.Value.Text),localTools:hdl&&local.IsChecked==true),700,"play");
+        Dialog("确认分工与交付",p,"确认派工",()=>Act("approve",notes:editors.ToDictionary(e=>e.Key,e=>e.Value.Text),localTools:hdl&&local.IsChecked==true,requiredChecks:Required(),
+            collaboration:shared.IsChecked==true,dependencies:extra.ToDictionary(k=>k.Key,k=>k.Value.Where(x=>x.Value.IsChecked==true).Select(x=>x.Key).ToArray())),700,"play");
     }
     void Improve(){
         var note=Input("",5,2000);

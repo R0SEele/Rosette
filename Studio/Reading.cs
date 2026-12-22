@@ -97,11 +97,11 @@ public partial class Shell {
     FrameworkElement Reading(string text,double height=450){
         try{
             var document=new Doc.FlowDocument{FontFamily=FontFamily,FontSize=14.5,LineHeight=24,Foreground=C(Ink),
-                Background=C(Card),PagePadding=new Thickness(10,5,12,9),TextAlignment=TextAlignment.Left};
+                Background=C("Transparent"),PagePadding=new Thickness(10,5,12,9),TextAlignment=TextAlignment.Left};
             DrawBlocks(Markdown.Parse(text,ReaderPipeline),document.Blocks);
             return new RichTextBox(document){IsReadOnly=true,IsDocumentEnabled=false,IsUndoEnabled=false,
                 VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,
-                MaxHeight=height,Background=C(Card),Foreground=C(Ink),SelectionBrush=C("Selection"),
+                MaxHeight=height,Background=C("Transparent"),Foreground=C(Ink),SelectionBrush=C("Selection"),
                 BorderThickness=new Thickness(0),Padding=new Thickness(0)};
         }catch(Exception ex) when(ex is ArgumentException or InvalidOperationException or FormatException){
             return V(Desc("此文档的排版不兼容，已切换为原文。"),Input(text,10,int.MaxValue,true));
@@ -109,7 +109,7 @@ public partial class Shell {
     }
     FrameworkElement Fold(string text,int limit=100){
         if(text.Length<=limit&&text.Count(c=>c=='\n')<3)return Reading(text,180);
-        var body=V();var summary=Txt(Brief(text,limit),13,Muted,false,true);
+        var body=V();var summary=Desc(Brief(text,limit));
         var more=new Expander{Header=Txt("展开全文",12.5,Wine,true),Content=body};
         more.Expanded+=(_,_)=>{
             if(body.Children.Count==0)body.Put(Reading(text,340));

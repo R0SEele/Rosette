@@ -47,12 +47,18 @@ internal static partial class Ui {
         return new TextBlock{Text=text,FontSize=size,Foreground=C(color),FontWeight=bold?FontWeights.SemiBold:FontWeights.Normal,
           TextWrapping=wrap?TextWrapping.Wrap:TextWrapping.NoWrap,TextTrimming=wrap?TextTrimming.None:TextTrimming.CharacterEllipsis,VerticalAlignment=VerticalAlignment.Center};
     }
-    public static TextBlock Desc(string s)=>Txt(s,13,Muted,false,true).Gap(0,5,0,5);
+    public static TextBlock Desc(string s){
+        var body=Txt(s,14,Muted,false,true).Gap(0,5,0,5);
+        body.LineHeight=22;
+        return body;
+    }
     public static TextBlock Serif(string text,double size=26,bool italic=false){
         var b=Txt(text,size);b.FontFamily=new FontFamily("Georgia");b.FontStyle=italic?FontStyles.Italic:FontStyles.Normal;return b;
     }
-    public static TextBlock Label(string text)=>Txt(text,13,Ink,true).Gap(0,12,0,6);
-    public static TextBlock Mono(string t)=>new(){Text=t,FontFamily=new FontFamily("Cascadia Mono,Consolas,Microsoft YaHei UI"),FontSize=12,Foreground=C(Muted),TextWrapping=TextWrapping.Wrap};
+    public static TextBlock Label(string text)=>Txt(text,14,Ink,true,true).Gap(0,14,0,6);
+    public static TextBlock Mono(string t)=>new(){Text=t,FontFamily=new FontFamily("Cascadia Mono,Consolas,Microsoft YaHei UI"),FontSize=13,LineHeight=20,Foreground=C(Muted),TextWrapping=TextWrapping.Wrap};
+    public static Expander Section(string title,UIElement content,bool open=false)=>new(){
+        Header=Txt(title,14,Ink,true,true),Content=content,IsExpanded=open,Foreground=C(Ink),HorizontalContentAlignment=HorizontalAlignment.Stretch};
     public static FrameworkElement Icon(string key,double size=17,string color=Ink){
         var path=new WPath{Data=Geometry.Parse(Glyphs.Paths.GetValueOrDefault(key,"M5 12H19M12 5V19")),Stroke=C(color),StrokeThickness=1.75,StrokeStartLineCap=PenLineCap.Round,StrokeEndLineCap=PenLineCap.Round,StrokeLineJoin=PenLineJoin.Round};
         var cn=new Canvas{Height=24,Width=24};cn.Children.Add(path);

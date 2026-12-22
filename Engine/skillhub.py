@@ -158,7 +158,7 @@ def workspace_hints(p):
                 for entry in entries:
                     remaining-=1
                     if remaining<0:return found
-                    if entry.name.startswith(".") or entry.name.lower() in {"node_modules","deliveries","toolruns","build","__pycache__","dist","target"}:continue
+                    if entry.name.startswith(".") or entry.name.lower() in {"node_modules","deliveries","rosetteprojects","toolruns","build","__pycache__","dist","target"}:continue
                     if entry.is_symlink() or os.path.isjunction(entry.path):continue
                     if entry.is_dir(follow_symlinks=False):
                         if depth<2 and len(queue)<100:queue.append((entry.path,depth+1))

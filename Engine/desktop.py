@@ -21,8 +21,9 @@ class Desktop:
         self.engine=Engine(base,store=self.store,managed=managed)
         self.demo=demo
         if demo:
-            from fixture import simulate
+            from fixture import simulate, simulate_worker
             self.engine.execute=simulate
+            self.engine.worker=simulate_worker
         self.file=Path(base)/"desktop.json"
         self.config=json.loads(self.file.read_text(encoding="utf-8")) if self.file.is_file() else dict(custom={},devices={},root="",platform="other",board="")
         self.mutex=threading.RLock()
@@ -57,15 +58,23 @@ class Desktop:
             unit=dict(id="consult",role=role,question=question,history=history)
             require(role in {"lead","review",*(n["role"] for n in ctx["nodes"])},"请选择项目内岗位")
             token=self.consults[key]=threading.Event()
+        def report(event):
+            if external or not isinstance(event,runner.TurnUsage):return
+            # A read-only question must not invalidate the revision being discussed.
+            with self.engine.lock:
+                current=self.engine.jobs.get(key)
+                if current is not None:
+                    event.add_to(current)
+                    self.engine.save(current)
         try:
-            result=self.engine.execute(ctx,unit,lambda msg:None,token)
+            result=self.engine.execute(ctx,unit,report,token)
             entry=dict(role=role,question=question,answer=text(result["answer"],12000),rev=ctx.get("rev",0),time=int(time.time()*1000))
             with self.engine.lock:
                 require(not token.is_set() and (self.package is source if external else key in self.engine.jobs),"答疑已停止或项目已关闭")
                 messages=(history+[entry])[-50:]
                 if external or not self.store:source["_messages"]=messages
                 else:self.store.save_conversation(key,messages)
-                return dict(messages=messages)
+                return dict(messages=messages,token_usage=None if external else self.engine.jobs[key].get("token_usage",{}).copy())
         finally:
             with self.engine.lock:self.consults.pop(key,None)
 
@@ -80,7 +89,7 @@ class Desktop:
 
     def info(self):
         with self.mutex:
-            return dict(app="Rosette",roles=ROLES,workers=WORKERS,cli=self.cli,tools=self.tools,platforms=it.groups,scan_roots=self.config.get("scan_roots",[]),scan_issues=self.scan_issues,
+            return dict(app="Rosette",roles=ROLES,workers=WORKERS,cli=self.cli,tools=self.tools,checks=verification.local_tools(self.tools),platforms=it.groups,scan_roots=self.config.get("scan_roots",[]),scan_issues=self.scan_issues,
                         codex_model=self.config.get("codex_model",""),effort=self.config.get("effort",""),
                         document_types=design.DOCUMENTS,document_presets=design.PRESETS,
                         routes=design.ROUTES,templates=self.templates(),fields=design.FIELDS,types=domains.TYPES,type_order=list(domains.TYPES),root=self.config["root"],platform=self.config["platform"],
@@ -93,6 +102,8 @@ class Desktop:
         if op=="state":
             state=self.engine.view(qs.get("id"),qs.get("rev"))
             if state["project"]:
+                with self.engine.lock:
+                    state["project"]["matched_rules"]=design.lesson_sources(self.engine.jobs.values(),state["project"],"lead")
                 state["project"]["quality"]=state.pop("quality")
                 state["project"]["stage"]=repair.stage(state["project"])
             return state
@@ -281,6 +292,11 @@ class Desktop:
                     require(p["status"] not in ("planning","working","stopping"),"请先停止当前任务")
                     require(p["id"] not in self.engine.maintaining,"技能正在安装")
                     if p.get("workspace")!=root:
+                        if p.get("collaboration"):
+                            import shared
+                            updated=dict(p,workspace=root)
+                            shared.snapshot(updated)
+                            p.update(shared=updated["shared"],share_seq=updated["share_seq"])
                         p.pop("undo_remove",None)
                         p["skill_installed"]={}
                         p.pop("build",None)

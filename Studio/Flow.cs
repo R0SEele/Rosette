@@ -8,6 +8,9 @@ public partial class Shell {
     double zoom=1,worldWidth,worldHeight;
     Vector pan;
     bool asList,hideDetails;
+    bool overviewGraph;
+    TextBlock overall,tokenLabel;
+    Border progressFill;
     TextBlock percentage,progressText,eventTime,eventMessage;
     ScrollViewer inspector;
     StackPanel recentEvents;
@@ -23,7 +26,7 @@ public partial class Shell {
             return raw=="active"?"fixing":"fixqueued";
         if(raw!="done")return raw;
         if(id=="plan")return project.S("status")=="approval"?"planned":"approved";
-        if(id=="review")return node["result"].B("passed")?"passed":"rejected";
+        if(id=="review")return node["result"].B("passed")?project["quality"].B("can_accept")?"passed":"blocked":"rejected";
         return project["quality"].A("issues").Any(i=>i.S("task")==id)?"returned":"submitted";
     }
     static string DisplayStage(JsonNode p){
@@ -33,7 +36,14 @@ public partial class Shell {
     }
     string ProgressText(){
         var st=DisplayStage(project);var round=project["repair"].I("round");
+        if(project.S("interface_help")!="")return "接口多次往返，等待补充条件";
+        if(st=="approval")return $"请核对 {workers.Count()} 项任务的分工和验收要求";
+        if(st=="clarifying")return $"架构师有 {project.A("questions").Count} 个问题等你答复";
+        if(st=="ready"&&round==0)return "本轮交付检查通过，等待你验收";
+        if(st=="done")return "已验收，可查看或导出交付文件";
         if(project.S("status")=="working"){
+            var ask=project.A("requests").LastOrDefault(q=>q["answered"]==null);
+            if(ask!=null)return ask.S("from_task")+" 正在等待 "+ask.S("to")+" 交接 "+Brief(ask.S("path"),30);
             var label=st switch{
                 "assigning"=>"架构师正在分配功能优化",
                 "optimizing"=>"工程师正在优化功能，完成后自动复审",
@@ -63,7 +73,7 @@ public partial class Shell {
         else if(st=="approval"){
             Add("重新规划",()=>ReturnTask(true),"refresh-cw");Add("核对方案",Approve,"check","primary");
         }else if(st is "planning" or "working")Add("暂停",()=>Act("stop"),"square");
-        else if(st is "paused" or "failed")Add("继续执行",()=>Act("resume"),"play","primary");
+        else if(st is "paused" or "failed")Add(project.S("interface_help")==""?"继续执行":"补充接口",ResumeTeam,"play","primary");
         else if(st is "ready" or "changes"){
             if(st=="ready"&&project["quality"].B("can_accept")){
                 Add("优化功能",Improve,"pencil");
@@ -77,28 +87,39 @@ public partial class Shell {
         Add("交付检查",()=>Diagnostics(project),"shield-check");
         if(!IsRunning)Add("",()=>TrashDialog(project),"trash-2","bare");
         var title=V(Row(Ui.Tag(State(DisplayStage(project)),!blocked&&st is ("done" or "ready")).Gap(0,0,11),Txt(project.S("title"),19,Ink,true).Hint(project.S("title")),actions),
-            Row(null,progressText=Txt(ProgressText(),13,blocked||st=="changes"?Wine:Muted,true),
-            H(project.S("build_input")==""?null:Btn("工程目录",()=>Reveal(project.S("build_input")),"folder-open","bare"),Btn("项目要求",Overview,"clipboard-list","bare"),Btn(asList?"画布":"列表",()=>{asList=!asList;Render();},asList?"workflow":"list","bare"),
+            Row(null,progressText=Txt(ProgressText(),14,blocked||st=="changes"?Wine:Muted,true,true),
+            H(!project.B("collaboration")?null:Btn("工程交接",Handoffs,"layers-3","bare"),project.S("build_input")==""?null:Btn("工程目录",()=>Reveal(project.S("build_input")),"folder-open","bare"),Btn("项目要求",Overview,"clipboard-list","bare"),Btn(asList?"画布":"列表",()=>{asList=!asList;Render();},asList?"workflow":"list","bare"),
               Btn("",()=>{hideDetails=!hideDetails;Render();},hideDetails?"panel-right-open":"panel-right-close","bare").Hint("切换任务详情"))).Gap(0,7));
 
-        return title.Gap(23,18,18,11);
+        var fill=progressFill=Box(null,Wine,0,3).Tall(6).Wide(0);
+        fill.HorizontalAlignment=HorizontalAlignment.Left;
+        var meter=Box(fill,Line,0,3).Wide(100).Tall(6).Mid();
+        overall=Txt("",13,Ink,true).Hint(DeskState.Formula);
+        tokenLabel=Txt("",13,Muted);
+        title.Put(Row(meter.Gap(1,0,12),overall,tokenLabel).Gap(0,7,5,0));
+        return title.Gap(21,14,16,13);
     }
     FrameworkElement Flow(){
         paintNodes.Clear();paintEdges.Clear();detailId=null;recentEvents=null;
         flowHead=new ContentControl{Content=FlowTitle(),HorizontalContentAlignment=HorizontalAlignment.Stretch};
         if(selected!=""&&!nodes.Any(x=>x.S("id")==selected))selected="";
         inspector=hideDetails?null:Scroll(null);
-        var detail=hideDetails?null:Box(inspector,Card,16,0).Wide(267);
+        var detail=hideDetails?null:Box(inspector,Card,16,0).Wide(280);
         UIElement area;
         if(asList){
             var list=V();
             foreach(var n in nodes){
                 string key=n.S("id"),role=n.S("role");
-                var state=Txt("",13,Muted);
-                var entry=Tap(Row(Ui.Icon(RoleIcon(role),18,Wine).Gap(2,0,14),V(Txt(n.S("title"),14,Ink,true,true),state.Gap(0,5)),
-                    Ui.Icon("chevron-right")),()=>SelectNode(key),pad:13);
+                var state=Txt("",13,Muted,true);
+                var wait=Txt("",13,Muted,false,true);
+                var entry=Tap(Row(Ui.Icon(RoleIcon(role),19,Wine).Gap(2,0,14),
+                    V(Txt((n.A("paths").Count>0?key+"    ":"")+n.S("title"),15,Ink,true,true),wait.Gap(0,5)),state.Gap(10)),()=>SelectNode(key),pad:14);
                 paintNodes[key]=(value,pick)=>{
-                    state.Text=Role(role)+"   ·   "+State(value);
+                    state.Text=State(value);
+                    var task=nodes.First(u=>u.S("id")==key);
+                    var deps=nodes.Where(t=>task.Keys("depends").Contains(t.S("id"))&&t.S("id")!="plan").ToList();
+                    var pending=Join(deps.Where(t=>t.S("state")!="done").Select(t=>t.S("id")));
+                    wait.Text=Role(role)+(pending!=""?"   ·   等待 "+pending:deps.Count>0?"   ·   前置 "+Join(deps.Select(t=>t.S("id"))):task.A("paths").Count>0?"   ·   可独立工作":"");
                     state.Foreground=C(ColorOf(value));
                     entry.Background=C(pick?Pale:Card);
                 };
@@ -123,8 +144,9 @@ public partial class Shell {
             viewport.MouseLeftButtonUp+=(_,_)=>viewport.ReleaseMouseCapture();
             viewport.LostMouseCapture+=(_,_)=>viewport.Cursor=null;
             percentage=Txt("100%",12,Muted).Wide(42);percentage.TextAlignment=TextAlignment.Center;
-            var bar=Box(H(Btn("",()=>ZoomBy(.85),"minus","bare"),percentage,Btn("",()=>ZoomBy(1/.85),"plus","bare"),
-                Btn("",()=>{zoom=1;pan=new Vector();PlaceGraph();},"maximize","bare").Hint("适应窗口")),Card,2,8,Line).Gap(14,0,0,14);
+            var bar=Box(H(Btn("",()=>ZoomBy(.85),"minus","bare").Hint("缩小"),percentage,Btn("",()=>ZoomBy(1/.85),"plus","bare").Hint("放大"),
+                Btn("全图",()=>{overviewGraph=true;zoom=1;pan=new Vector();PlaceGraph();},"maximize","bare"),
+                Btn("还原",()=>{overviewGraph=false;zoom=1;pan=new Vector();PlaceGraph();},"","bare").Hint("按易读字号显示")),Card,2,8,Line).Gap(14,0,0,14);
             bar.HorizontalAlignment=HorizontalAlignment.Left;bar.VerticalAlignment=VerticalAlignment.Bottom;
             area=GridOf(Box(viewport,"Canvas"),bar);
             BuildGraph();
@@ -152,6 +174,12 @@ public partial class Shell {
     void UpdateFlow(JsonNode before){
         if(before!=null&&DisplayStage(before)!=DisplayStage(project))flowHead.Content=FlowTitle();
         progressText.Text=ProgressText();
+        progressText.ToolTip=progressText.Text;
+        var desk=CaptureDesk(project);
+        progressFill.Width=Math.Max(0,desk.Percent);
+        overall.Text=desk.Ratio+"    "+desk.Count;
+        tokenLabel.Text=desk.Tokens=="暂无统计"?"":"Token   "+desk.Tokens;
+        tokenLabel.ToolTip=desk.Breakdown;
         var last=project.A("events").FirstOrDefault();
         eventTime.Text=last.When("time");eventMessage.Text=last.S("msg");eventMessage.ToolTip=last.S("msg");
         var chosen=FocusNode();
@@ -160,7 +188,7 @@ public partial class Shell {
         foreach(var n in nodes){
             var key=n.S("id");
             var old=before.A("nodes").FirstOrDefault(u=>u.S("id")==key);
-            if(before.S("status")!=project.S("status")||old==null||old.S("state")!=n.S("state")||focus!=detailId&&(key==focus||key==detailId))
+            if(asList||before.S("status")!=project.S("status")||old==null||old.S("state")!=n.S("state")||focus!=detailId&&(key==focus||key==detailId))
                 paintNodes[key](VisualState(n),key==focus);
         }
         if(detailId!=focus)foreach(var paint in paintEdges)paint(focus);
@@ -188,7 +216,7 @@ public partial class Shell {
     void PlaceGraph(){
         var c=graph;
         if(c==null||c.ActualWidth<30||c.ActualHeight<30||world==null)return;
-        double fit=Math.Clamp(Math.Min((c.ActualWidth-38)/worldWidth,(c.ActualHeight-78)/worldHeight),nodes.Count>8?.18:.57,1);
+        double fit=overviewGraph?Math.Clamp(Math.Min((c.ActualWidth-38)/worldWidth,(c.ActualHeight-78)/worldHeight),.12,1):1;
         var z=Math.Round(fit*zoom,3);
         percentage.Text=Math.Round(z*100)+"%";
         var dpi=VisualTreeHelper.GetDpi(c);
@@ -201,7 +229,7 @@ public partial class Shell {
         var ranks=new Dictionary<string,int>();
         foreach(var n in nodes)ranks[n.S("id")]=n.Keys("depends").Select(a=>ranks.GetValueOrDefault(a)+1).DefaultIfEmpty(0).Max();
         var layers=nodes.GroupBy(n=>ranks[n.S("id")]).Select(g=>g.ToArray()).ToArray();
-        const double w=208,h=72,sx=236,sy=108;
+        const double w=208,h=72,sx=232,sy=102;
         world=new Canvas{RenderTransform=new MatrixTransform()};
         worldWidth=(layers.Max(g=>g.Length)-1)*sx+w;worldHeight=(layers.Length-1)*sy+h;
         graph.Put(world);
@@ -224,8 +252,8 @@ public partial class Shell {
         }
         foreach(var n in nodes){
             var key=n.S("id");var p=pos[key];var r=n.S("role");
-            var state=Txt("",12,Muted,true);
-            var node=Tap(V(Row(Ui.Icon(RoleIcon(r),15,Wine).Gap(0,0,7),Txt(Role(r),12,Muted),state),
+            var state=Txt("",13,Muted,true);
+            var node=Tap(V(Row(Ui.Icon(RoleIcon(r),15,Wine).Gap(0,0,7),Txt(Role(r),13,Muted),state),
                 Txt(n.S("title"),15,Ink,true).Gap(0,6)),()=>SelectNode(key),Card,"Outline",11).Wide(w).Tall(h).Hint(n.S("brief"));
             paintNodes[key]=(st,pick)=>{
                 state.Text=State(st);state.Foreground=C(ColorOf(st));
@@ -259,6 +287,21 @@ public partial class Shell {
         }
         Add("分批进度",n.S("batch_progress"));
         Add("执行错误",n.S("error"));
+        if(project.B("collaboration")&&n.A("paths").Count>0){
+            if(n["receipt"] is JsonNode r){
+                p.Put(Label("工程交接  ·  第 "+n.I("edition")+" 版"),Desc(r.A("reads").Count==0?"独立提交":"已读取 "+r.A("reads").Count+" 个前置文件"));
+                Add("接口决策",r.S("decision"));
+            }else{
+                var wait=workers.Where(m=>n.Keys("depends").Contains(m.S("id"))&&m.S("state")!="done");
+                Add("等待交接",Join(wait.Select(m=>m.S("title"))));
+            }
+            var req=project.A("requests").LastOrDefault(x=>x.S("to")==key||x.S("from_task")==key);
+            if(req!=null){
+                Add(req["answered"]==null?"协作请求":"已交接",req.S("reason"));
+                Add("回复",req.S("answer"));
+            }
+            p.Put(Btn("查看交接记录",Handoffs,"layers-3","bare").Gap(0,6));
+        }
         Add("任务说明",n.S("brief"));Add("验收要求",n.S("check"));Add("备注",n.S("note"));
         Add("前置任务",Join(nodes.Where(m=>n.Keys("depends").Contains(m.S("id"))).Select(m=>m.S("title"))));
         if(n.A("paths").Count>0)p.Put(Label("负责文件"),Mono(string.Join("\n",n.Keys("paths"))));

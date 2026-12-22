@@ -1,5 +1,5 @@
 """Bounded, project-wide checks. Adapters get local tool paths only from the desktop."""
-import json, posixpath, re, subprocess, tempfile, time
+import json, os, posixpath, re, subprocess, tempfile, time
 from pathlib import Path
 from xml.etree import ElementTree as ET
 import quality, repair, runner
@@ -12,10 +12,62 @@ def local_tools(tools):
         exe=Path(tools.get(key,{}).get("path",""))
         if exe.name.lower()!=entry or not exe.is_file() or not exe.is_absolute():continue
         if all((exe.parent/name).is_file() for name in names):result[key]=str(exe.parent)
+    for key,name in (("arm","armclang.exe"),("node","node.exe")):
+        exe=Path(tools.get(key,{}).get("path",""))
+        if key=="arm" and not exe.is_file():
+            keil=Path(tools.get("keil",{}).get("path",""))
+            if keil.name.lower()=="uv4.exe" and keil.is_file():
+                exe=keil.parent.parent/"ARM"/"ARMCLANG"/"bin"/name
+        if exe.name.lower()==name and exe.is_absolute() and exe.is_file():result[key]=str(exe)
     return result
 
 def issue(p,path,why,fix):
     return dict(task=repair.owner(p,path),reason=(path+" · "+why)[:1000],fix=fix[:1500])
+
+def keil_sources(name,body,files):
+    """Parse project metadata only. Never open references on the host or run build hooks."""
+    require("<!DOCTYPE" not in body.upper(),"Keil 工程含 DTD，无法安全核对")
+    xml=ET.fromstring(body)
+    require(xml.tag=="Project" and xml.find("./Targets/Target") is not None,"缺少 Keil 构建目标")
+    known={s.casefold() for s in files}
+    for key in ("BeforeMake","AfterMake","BeforeCompile"):
+        for stage in xml.iter(key):
+            require(not any(stage.findtext("RunUserProg"+i)=="1" and (stage.findtext("UserProg"+i+"Name") or "").strip()
+                            for i in ("1","2")),"Keil 工程启用了外部构建命令，请移除或改用手动步骤")
+    for item in xml.findall(".//Group/Files/File/FilePath"):
+        path=(item.text or "").strip().replace("\\","/")
+        require(path and not path.startswith("/") and ":" not in path,"请使用可移植的 Keil 工程相对路径")
+        if path.startswith(("$","%")):continue  # Vendor pack references are checked by the IDE.
+        full=posixpath.normpath(posixpath.join(posixpath.dirname(name),path))
+        require(full.casefold() in known,"Keil 工程缺少引用文件 "+path)
+
+def engineering(name,ext,body,files):
+    """Validate metadata and local references only. Never source project scripts."""
+    refs=[]
+    if ext in (".ewp",".xpr"):
+        require("<!DOCTYPE" not in body.upper(),"工程含 DTD，无法核对")
+        root=ET.fromstring(body)
+        if ext==".ewp":
+            require(root.tag=="project" and root.find("configuration/name") is not None,"IAR 缺少构建配置")
+            refs=[(node.text or "").replace("\\","/").removeprefix("$PROJ_DIR$/") for node in root.findall(".//file/name")]
+        else:
+            require(root.tag=="Project" and root.find(".//FileSet") is not None,"Vivado 缺少文件集")
+            refs=[node.get("Path","").replace("\\","/").removeprefix("$PPRDIR/") for node in root.findall(".//FileSet/File")]
+    elif ext==".qsf":
+        require(re.search(r"(?im)^\s*set_global_assignment\s+-name\s+DEVICE\s+\S+",body),"Quartus 缺少目标器件")
+        refs=[a or b for a,b in re.findall(r'(?im)^\s*set_global_assignment\s+-name\s+(?:VERILOG|SYSTEMVERILOG|VHDL|SDC)_FILE\s+(?:"([^"]+)"|(\S+))',body)]
+    elif ext==".dxf":
+        lines=[s.strip() for s in body.splitlines() if s.strip()]
+        require("ENTITIES" in lines and lines[-2:]==["0","EOF"],"DXF 缺少实体段或文件结束标记")
+    elif ext in (".kicad_pcb",".kicad_sch"):
+        require(body.strip().startswith("("+ext[1:]) and body.rstrip().endswith(")") and "(version " in body,"KiCad 格式或版本标记不完整")
+    else:return False
+    known={path.casefold() for path in files}
+    for ref in refs:
+        if "$" in ref or "[" in ref:continue
+        key=posixpath.normpath(posixpath.join(posixpath.dirname(name),ref))
+        require(key.casefold() in known,"工程缺少引用文件 "+ref)
+    return True
 
 def static(p):
     files=quality.files_of(p)
@@ -25,6 +77,12 @@ def static(p):
         ext=Path(name).suffix.lower()
         try:
             if ext==".py":compile(body,name,"exec",dont_inherit=True)
+            elif p.get("collaboration") and ext in (".uvprojx",".uvproj"):keil_sources(name,body,files)
+            elif p.get("collaboration") and ext==".ioc":
+                require(re.search(r"(?m)^Mcu\.(?:Name|UserName|CPN)=\S+",body),"CubeMX 未指定 MCU")
+                require(re.search(r"(?m)^Mcu\.Package=\S+",body),"CubeMX 缺少芯片封装")
+            elif p.get("collaboration") and ext==".kicad_pro":
+                require(isinstance(json.loads(body),dict),"KiCad 工程结构无效")
             elif ext==".json":json.loads(body)
             elif ext in (".html",".htm"):
                 for ref in re.findall(r'<(?:script|link|img)\b[^>]*?\b(?:src|href)\s*=\s*["\']([^"\']+)["\']',body,re.I):
@@ -32,21 +90,32 @@ def static(p):
                     if not rel or ":" in rel or rel.startswith("/") or "{" in rel or "$" in rel:continue
                     if posixpath.normpath(posixpath.join(posixpath.dirname(name),rel)) not in files:
                         issues.append(issue(p,name,"找不到引用的资源 "+rel,"核对实际交付目录及相对路径。必要时补充对应文件。"))
-            else:continue
+            elif not p.get("collaboration") or not engineering(name,ext,body,files):continue
             counts[ext]=counts.get(ext,0)+1
-        except (SyntaxError,ValueError,OverflowError,RecursionError) as err:
+        except (SyntaxError,ValueError,OverflowError,RecursionError,ET.ParseError) as err:
             issues.append(issue(p,name,str(err),"修复语法或数据格式，并检查调用方。"))
     checks=["本机静态检查 · "+"、".join(k+" × "+str(v) for k,v in counts.items())] if counts else []
+    if p.get("collaboration"):
+        import shared
+        matches=0
+        for task in p["nodes"]:
+            receipt=task.get("receipt") or {}
+            if not receipt.get("bindings"):continue
+            try:matches+=len(shared.compare(files,receipt["bindings"],receipt["reads"],task["paths"]))
+            except (KeyError,ValueError) as err:
+                issues.append(dict(task=task["id"],reason=str(err)[:600],fix="重新读取上游文件，校正当前实现与接口依据。"))
+        if matches:checks.append(f"跨文件接口值 · 已核对 {matches} 项原文匹配")
     return dict(checks=checks,issues=issues[:20],revision=quality.fingerprint(p))
 
 def command(exe,args,cwd,token,timeout=180):
     """Fixed executables, generated ASCII basenames and no user command strings."""
-    require(exe.name in {"xvlog.bat","xelab.bat","xsim.bat","gw_sh.exe"} and exe.is_file(),"请重新检测工程工具")
-    require(not re.search(r'[&|<>^%!"\r\n]',str(exe)) and all(re.fullmatch(r"[-A-Za-z0-9_./]+",s) for s in args),"工具目录或参数不适用于自动验证")
+    require(exe.name.lower() in {"xvlog.bat","xelab.bat","xsim.bat","gw_sh.exe","armclang.exe","node.exe"} and exe.is_file(),"请重新检测工程工具")
+    require(not re.search(r'[&|<>^%!"\r\n]',str(exe)) and all(re.fullmatch(r"[-A-Za-z0-9_./=]+",s) for s in args),"工具目录或参数不适用于自动验证")
     require(not token.is_set(),"已停止")
     output=cwd/"tool.log"
     with output.open("wb") as stream:
-        proc=subprocess.Popen([str(exe),*args],cwd=cwd,stdin=subprocess.DEVNULL,stdout=stream,
+        env={k:v for k,v in os.environ.items() if k.upper() not in ("NODE_OPTIONS","NODE_PATH","CPATH","C_INCLUDE_PATH","CCC_OVERRIDE_OPTIONS")}
+        proc=subprocess.Popen([str(exe),*args],cwd=cwd,stdin=subprocess.DEVNULL,stdout=stream,env=env,
                               stderr=subprocess.STDOUT,creationflags=runner.HIDDEN)
         try:
             start=time.monotonic()

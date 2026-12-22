@@ -198,24 +198,57 @@ public partial class Shell {
 
     FrameworkElement Lessons(){
         var cases=project.A("incidents");
-        var body=V(PageHead("项目复盘",project.S("title")+"    ·    "+cases.Count+" 条记录，"+cases.Count(c=>c.S("rule")!="")+" 条已启用经验"),
-            Box(V(Txt("只复用你确认过的经验",14,Ink,true),Desc("失败记录和审查意见保存在本项目。写入经验的内容会提供给当前项目和同系列、同路线项目的架构师、对应岗位与审查员。请先去掉敏感信息。")),Paper,16,9,Line));
-        if(cases.Count==0)body.Put(Empty("还没有问题记录","任务失败、审查问题、人工退回或工程工具报错时，会在这里留下记录。").Gap(0,19));
-        foreach(var row in cases){
-            var note=row.S("rule");
-            var button=Btn(note==""?"提炼经验":"管理经验",()=>Lesson(row),note==""?"plus":"pencil");
-            button.IsEnabled=!IsRunning;
-            body.Put(ListItem(RoleIcon(row.S("role")),row.S("source")+"    ·    "+Role(row.S("role"))+"    "+row.When("time"),
-                row.S("problem")+(note==""?"":"\n已启用    "+note),button));
+        var matches=project.A("matched_rules");
+        var body=V(PageHead("项目复盘",project.S("title")+"    ·    "+cases.Count+" 条记录，"+cases.Count(c=>c.S("rule")!="")+" 条已启用经验"));
+        var inherited=V();
+        foreach(var row in matches){
+            inherited.Put(Label(Role(row.S("role"))+"   ·   "+(row.S("origin")==pid?"当前项目":row.S("title"))),Desc(row.S("rule")));
         }
+        body.Put(Box(V(Txt("只复用你确认的文字",15,Ink,true),Desc("原始日志和文件保留在原项目。每次派工按岗位选取最近 8 条适用经验。"),
+            matches.Count>0?Section("架构师可参考的经验与来源  ·  "+matches.Count,inherited):null),Paper,16,9,Line));
+        var decisions=V();
+        foreach(var task in workers.Where(t=>t["receipt"].S("decision")!=""&&!cases.Any(c=>c.A("decision_key").FirstOrDefault().S()==t.S("id")&&c.A("decision_key").LastOrDefault().S()==t.S("edition")))){
+            var button=Btn("提炼经验",()=>SaveDecision(task),"plus");
+            button.IsEnabled=!IsRunning;
+            decisions.Put(ListItem(RoleIcon(task.S("role")),task.S("id")+"   "+task.S("title"),Brief(task["receipt"].S("decision"),100),button));
+        }
+        if(decisions.Children.Count>0)body.Put(Section("从本轮接口决策中提炼经验  ·  "+decisions.Children.Count,decisions,cases.Count==0).Gap(0,16));
+        var search=Input("",1,100);
+        var results=V();
+        void Filter(){
+            results.Children.Clear();
+            foreach(var row in cases){
+                var note=row.S("rule");
+                var title=row.S("source")+"    ·    "+Role(row.S("role"))+"    "+row.When("time");
+                if(!(title+row.S("problem")+note).Contains(search.Text.Trim(),StringComparison.OrdinalIgnoreCase))continue;
+                var button=Btn(note==""?"提炼经验":"管理经验",()=>Lesson(row),note==""?"plus":"pencil");
+                button.IsEnabled=!IsRunning;
+                results.Put(ListItem(RoleIcon(row.S("role")),title,Brief(row.S("problem"),110)+(note==""?"":"\n"+(row.S("scope")=="project"?"仅本项目":"同类项目")+"    "+Brief(note,100)),button));
+            }
+            if(results.Children.Count==0)results.Put(Desc(cases.Count==0?"任务退回、审查意见和工具错误会记录在这里。":"没有匹配的复盘记录。"));
+        }
+        search.TextChanged+=(_,_)=>Filter();Filter();
+        body.Put(Label("搜索岗位、问题或经验"),search,results);
         if(IsRunning)body.Put(Desc("任务结束或暂停后可编辑复盘。"));
         return body;
     }
+    ComboBox Scope(string current)=>Select(new[]{("project","仅本项目"),("related","本项目及同系列、同路线的项目")},current);
+    void SaveDecision(JsonNode task){
+        var rule=Input("",4,500);
+        var scope=Scope("project");
+        Dialog("从接口决策提炼经验",V(Label("本轮决策"),Fold(task["receipt"].S("decision"),260),
+            Label("以后如何处理"),rule,Label("适用范围"),scope,Desc("仅保存你写下的规则。跨项目使用前，请去掉专有参数和敏感信息。")),
+            "保存经验",()=>{
+                if(string.IsNullOrWhiteSpace(rule.Text)){Notice("请填写经验。");return;}
+                Act("decision",task.S("id"),rule.Text,scope:scope.Key());
+            });
+    }
     void Lesson(JsonNode item){
         var rule=Input(item.S("rule"),4,500);
-        var form=V(Label("问题"),Desc(item.S("problem")));
+        var scope=Scope(item.S("scope")==""&&item.S("rule")!=""?"related":item.S("scope"));
+        var form=V(Label(item["decision_key"]!=null?"接口决策":"问题"),Desc(item.S("problem")));
         if(item.S("suggestion")!="")form.Put(Label("审查员建议"),Desc(item.S("suggestion")));
-        form.Put(Label("下次应如何处理"),rule,Desc("只发送你填写的规则，后续任务生效。清空保存即可停用。移入回收站的项目不再提供经验。"));
-        Dialog("记录可复用的经验",form,"保存经验",()=>Act("lesson",item.S("id"),rule.Text));
+        form.Put(Label("下次应如何处理"),rule,Label("适用范围"),scope,Desc("只发送你填写的规则，后续任务生效。清空保存即可停用。移入回收站的项目不再提供经验。"));
+        Dialog("记录可复用的经验",form,"保存经验",()=>Act("lesson",item.S("id"),rule.Text,scope:scope.Key()));
     }
 }

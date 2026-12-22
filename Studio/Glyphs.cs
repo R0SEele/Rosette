@@ -2,6 +2,10 @@ namespace Rosette;
 // Lucide icons. See Licenses/Lucide.txt.
 static class Glyphs {
  public static readonly Dictionary<string,string> Paths = new(){
+    ["pause"]="M8 5v14 M16 5v14",
+    ["chevron-up"]="M6 15l6-6 6 6",
+    ["bell"]="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9 M10 21h4",
+    ["bell-off"]="M2 2l20 20 M6 6a7 7 0 0 0 0 2c0 7-3 7-3 9h14 M10 21h4 M10 2.4A6 6 0 0 1 18 8l.3 5",
     ["moon"]="M20.8 14A9 9 0 0 1 10 3.2A9 9 0 1 0 20.8 14Z",
     ["sun"]="M7 12A5 5 0 1 0 17 12A5 5 0 1 0 7 12 M12 1V3 M12 21V23 M1 12H3 M21 12H23 M4 4L5.5 5.5 M18.5 18.5L20 20 M4 20L5.5 18.5 M18.5 5.5L20 4",
     ["house"]="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8 M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",

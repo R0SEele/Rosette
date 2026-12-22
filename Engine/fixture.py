@@ -1,4 +1,25 @@
 """Deterministic model adapter for --offline-test only."""
+def simulate_worker(copy,remember):
+    n=copy.n
+    for name in copy.owners:copy.call("rosette_read",dict(path=name,offset=0))
+    response=simulate(copy.p,n,copy.notify,copy.token)
+    decision="按本轮约定交接，等待实物验证。"
+    bindings=[]
+    for f in response.pop("files"):
+        body=f["content"]
+        if not f.get("complete",True):body+="\nlost_frames = 0"
+        name=f["path"]
+        if name=="hardware/ports.csv":
+            body="signal,value\nTX,PA9\nbaud,115200\n"
+            decision="串口发送引脚 PA9，波特率 115200。"
+        if name=="firmware/sample.c" and "hardware/ports.csv" in copy.owners:
+            body="#define UART_BAUD 115200\n"
+            decision="固件沿用硬件接口表中的串口速率。"
+            bindings=[dict(source="hardware/ports.csv",source_line="baud,115200",path=name,
+                           line="#define UART_BAUD 115200",value="115200")]
+        copy.call("rosette_write",dict(path=name,offset=0,remove=len(copy.own.get(name,"")),content=body))
+    return dict(response,action="submit",decision=decision,bindings=bindings)
+
 def simulate(p,n,notify,token):
     if n["id"]=="coordinate":return dict(instructions=[dict(task="T3",fix="增加串口丢帧统计")],additions=[])
     if n["id"]=="consult":return dict(answer="**离线答疑示例**\n\n请先处理审查意见，再检查工程约束和构建记录。")

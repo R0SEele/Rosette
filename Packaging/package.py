@@ -35,7 +35,7 @@ portable=out/f"Rosette-v{version}-Windows-x64.zip"
 files=["Rosette.exe","README.md","docs/guide.md","docs/flow-dark.png","docs/flow-light.png",
        "Engine/SolidPlate.exe","Engine/VERSION"]
 files += ["Engine/"+name+".py" for name in
-          "batches desktop design devices domains eda_pro engine fixture integrations quality repair runner skillhub storage team updater verification".split()]
+          "batches desktop design devices domains eda_pro engine fixture integrations probes quality repair runner sessions shared skillhub storage team updater verification".split()]
 for directory in ["Engine/runtime","Engine/library","Licenses"]:
     files.extend(sorted(f.relative_to(root).as_posix() for f in (root/directory).rglob("*")
                  if f.is_file() and f.suffix.lower() in {".exe",".cat",".dll",".pyd",".zip","._pth",".txt",".md",".json"}))

@@ -60,12 +60,18 @@ def inspect(p,files=None,review=None,external=False):
         add("位流 · .fs",has_fs,"在高云工具中完成综合、布局布线和位流生成，核对本轮输出。",level=="flash")
         add("构建及时序报告",bool(p.get("build")) if not external else any(k.lower().endswith((".tr.html",".tr.txt",".rpt")) and v for k,v in files.items()),
             "需核对本轮构建与时序报告。文件存在不代表时序达标。",level=="flash")
+    if not external and p.get("required_checks"):
+        import probes
+        for key,setting in p["required_checks"].items():
+            add(probes.label(key,setting),probes.verified(p,key),"需要本轮源文件的实际验证结果。请核对工具后重试。")
+            checks[-1]["tool"]=key
     missing=[x["label"] for x in checks if x["required"] and not x["ok"]]
     review_label="审查通过" if passed else "审查未通过" if review.get("passed") is False or issues else "暂无审查结论"
     if issues:review_label+=f" · {len(issues)} 项问题"
     if gowin(p) and not has_fs:review_label+=" · 缺少 .fs" if level=="flash" else " · 未含位流"
     elif missing:review_label+=f" · 缺 {len(missing)} 项"
     elif external and gowin(p):review_label+=" · 构建来源未核实"
+    if p.get("hold") and passed:review_label="待核对构建" if p["hold"]["kind"]=="build" else "验证未完成"
     return dict(level=level,target=TARGETS[level],checks=checks,missing=missing,passed=passed,summary=review_label,
                 issues=issues,pending=review.get("pending",""),external=external,can_accept=passed and not missing and not external and not p.get("hold"))
 
@@ -153,7 +159,7 @@ def archive(path):
                 with z.open(f) as src:header=src.read(128000)
                 if ext==".fs":value=f.file_size>1024 and bool(re.search(rb"(?m)^[01]{64,}\r?$",header))
                 else:value=bool(re.search(rb"timing|slack|setup|hold",header,re.I))
-            if ext in ".v .sv .vhd .vhdl .vh .cst .sdc .gprj .md .markdown .csv .py .h .c .cpp .rs .ts .js .txt .json".split() and f.file_size<=min(budget,650000):
+            if ext in ".v .sv .vhd .vhdl .vh .cst .sdc .gprj .md .markdown .csv .py .h .c .cpp .rs .ts .js .cjs .mjs .html .htm .css .txt .json .ioc .uvproj .uvprojx .kicad_pro .kicad_sch .kicad_pcb .ewp .xpr .qsf .qpf .dxf".split() and f.file_size<=min(budget,650000):
                 budget-=f.file_size
                 value=z.read(f).decode("utf-8-sig","replace").replace("\x00","")
             files[name]=value
@@ -184,6 +190,16 @@ def consultation(p,role,question,history):
         excerpts[key]=files[key][:min(8000,budget)]
         budget-=len(excerpts[key])
     context={k:p.get(k) for k in ("title","goal","platform","contract","acceptance")}
+    if p.get("validation"):
+        proof=p["validation"]
+        context["checks"]=proof.get("checks",[])[:32]
+        context["required_checks"]=p.get("required_checks",{})
+        context["blocked"]=p.get("hold",{}).get("message","")
+    if p.get("collaboration"):
+        import shared
+        context["collaboration"]=shared.memory(p)
+        context["receipts"]=[dict(task=t["id"],version=t["edition"],inputs=t["receipt"]["inputs"],
+                                  reads=t["receipt"]["reads"]) for t in p["nodes"] if t.get("receipt")]
     context.update(confirmed=json.dumps(p.get("decisions",[]),ensure_ascii=False)[:4500],quality=json.dumps(info,ensure_ascii=False)[:12000],
                    tasks=[dict(id=n["id"],role=n["role"],title=n.get("title",""),error=n.get("error","")[:400],paths=n["paths"]) for n in p["nodes"]],
                    files=list(files)[:150],excerpts=excerpts,history=[dict(question=h["question"],answer=h["answer"][:1300]) for h in history[-4:]])

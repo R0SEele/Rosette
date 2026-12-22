@@ -33,14 +33,38 @@ public partial class Shell {
         var main=Box(Row(null,V(Txt(q.S("summary"),16,q.B("can_accept")?Ink:Wine,true,true),
             Desc((external?"外部交付包 · 只读   /   ":"")+q.S("target"))),
             Btn("询问工程师",()=>Discuss(data,"review",focus),"send","primary")),Paper,15,10,Line);
-        panel.Put(main,Desc(data.S("title")));
-        if(external)panel.Put(Btn("接手修复",()=>AdoptPackage(data),"play","primary").Gap(0,10));
-        if(done)panel.Put(Btn("手动退回任务",()=>ReturnTask(false),"undo-2","bare").Gap(0,6));
-        if(data["validation"].A("checks").Count>0){
-            panel.Put(Label("本轮本机验证"));
-            foreach(var item in data["validation"].A("checks"))panel.Put(Desc(item.S()));
+        panel.Put(main);
+        var hold=data["hold"];
+        if(hold.S("message")!=""){
+            var detail=V(Txt("下一步",15,Wine,true),Fold(hold.S("message"),190));
+            if(done&&!external){
+                var action=hold.S("kind");
+                var actions=Wrap();
+                if(action=="tool")actions.Put(Btn("配置工程软件",()=>{Dismiss();Go("tools");},"settings-2","rose").Gap(0,0,9));
+                if(action=="build")actions.Put(Btn("核对位流和报告",AttachBuild,"folder-open","rose").Gap(0,0,9));
+                actions.Put(Btn(action=="input"?"补充资料":action=="build"?"重试构建":"继续检查",ContinueRepair,"play"));
+                detail.Put(actions.Gap(0,8));
+            }
+            panel.Put(Box(detail,Pale,14,9).Gap(0,12));
         }
-        if(data["hold"].S("message")!="")panel.Put(Fold(data["hold"].S("message"),200));
+        if(external)panel.Put(Btn("接手修复",()=>AdoptPackage(data),"play","primary").Gap(0,10));
+        if(done&&hold==null)panel.Put(Btn("手动退回任务",()=>ReturnTask(false),"undo-2","bare").Gap(0,6));
+        if(data["validation"].A("checks").Count>0||data["validation"].Map("evidence").Any()){
+            var evidence=V();
+            foreach(var item in data["validation"].A("checks"))evidence.Put(Desc(item.S()));
+            foreach(var (key,entry) in data["validation"].Map("evidence")){
+                var name=key switch{"node"=>"JavaScript","arm"=>"Arm C · "+entry.S("setting"),_=>"XSim"};
+                evidence.Put(Label(name+"    "+(entry.B("passed")?"已通过":"未通过")));
+                if(entry.S("error")!="")evidence.Put(Desc(entry.S("error")));
+                foreach(var unit in entry.A("results")){
+                    var ok=unit.I("exit")==0;
+                    evidence.Put(Row(null,Mono(unit.S("path")),Ui.Tag(ok?"通过":"退出码 "+unit.I("exit"),ok)).Gap(0,6));
+                    if(unit.S("object_sha256")!="")evidence.Put(Mono("目标文件 SHA-256   "+unit.S("object_sha256")));
+                }
+            }
+            if(data["validation"].S("revision")!="")evidence.Put(Label("本轮源码 SHA-256"),Mono(data["validation"].S("revision")));
+            panel.Put(Section("本机验证记录   ·   "+data["validation"].A("checks").Count+" 项",evidence,hold==null&&issues.Count==0).Gap(0,13));
+        }
         if(issues.Count>0){
             panel.Put(Row(null,Txt("审查问题    "+issues.Count,15,Ink,true),focus is "" or "review"?null:Btn("查看全部",()=>Diagnostics(data),"list","bare")).Gap(0,10,0,8));
             foreach(var group in issues.GroupBy(i=>i.S("task"))){
@@ -85,11 +109,11 @@ public partial class Shell {
             panel.Put(Txt("交付核对",15,Ink,true).Gap(0,20,0,6));
             foreach(var check in q.A("checks")){
                 var ok=check.B("ok");
-                panel.Put(Row(Ui.Tag(ok?"已找到":check.B("required")?"缺少":"可选",ok).Gap(0,0,12),
+                panel.Put(Row(Ui.Tag(check.S("tool")!=""?(ok?"已通过":"未通过"):ok?"已找到":check.B("required")?"缺少":"可选",ok).Gap(0,0,12),
                     V(Txt(check.S("label"),13.5,Ink,true),ok?null:Desc(check.S("fix")))).Gap(0,7,0,7),Rule());
             }
-            panel.Put(Desc("仅检查文件及部分约束语句。板卡型号、顶层、引脚和时序需人工核对，实机未验证。"));
-            if(!external&&q.S("level")=="flash"&&data.S("status")=="ready"){
+            if(q.A("checks").Any(c=>c.S("tool")==""))panel.Put(Desc("请人工核对板卡型号、顶层、引脚和时序。实机未验证。"));
+            if(!external&&q.S("level")=="flash"&&data.S("status")=="ready"&&hold.S("kind")!="build"){
                 if(q.A("checks").Take(4).All(c=>c.B("ok")))
                     panel.Put(Btn(data["build"]!=null?"重新关联构建":"关联高云构建",AttachBuild,"folder-open").Gap(0,10));
                 if(data["build"]!=null)panel.Put(Desc(data["build"].S("source")));
@@ -107,7 +131,7 @@ public partial class Shell {
                 }),pad:9),Rule());
             }
         }
-        Dialog(external?"交付包诊断":"项目诊断",panel,width:790);
+        Dialog(external?"交付包诊断":"交付检查",panel,width:790);
     }
     void AttachBuild(){
         var fs=Input(project["build_candidate"].S("bitstream"),1,600,true);var report=Input(project["build_candidate"].S("timing"),1,600,true);
@@ -156,6 +180,10 @@ public partial class Shell {
             status.Text="正在只读分析，请稍候…";
             try{
                 var result=await engine.Call("consult",new{id=key,rev,role=picker.Key(),question=(focus==""?"":"关于 "+focus+"，")+question.Text});
+                if(pid==key&&result["token_usage"] is JsonNode usage&&usage.I("turns")>=project["token_usage"].I("turns")){
+                    project["token_usage"]=usage.DeepClone();
+                    if(!IsRunning)UpdateCompanions(project);
+                }
                 if(Active()){question.Clear();Display(result);status.Text="已回答，可以继续追问。";}
             }catch(Exception ex){if(Active())status.Text=ex.Message;}
             finally{picker.IsEnabled=question.IsEnabled=send.IsEnabled=true;stopBtn.Visibility=Visibility.Collapsed;}

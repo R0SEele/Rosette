@@ -1,6 +1,7 @@
 """Local Codex CLI adapter. No browser-supplied command, path, or shell."""
 import json, os, queue, re, shutil, subprocess, tempfile, threading, time, tomllib
 from pathlib import Path
+from dataclasses import dataclass
 from team import prompt, require
 
 APP_VERSION = Path(__file__).with_name("VERSION").read_text(encoding="ascii").strip()
@@ -144,6 +145,33 @@ def list_models(timeout=8,*,details=False):
             reader.join(timeout=1)
             proc.stdout.close()
 
+@dataclass(frozen=True)
+class TurnUsage:
+    # Subtotals (cached input, reasoning output) belong to their parent totals.
+    counts: dict
+
+    @classmethod
+    def read(cls,raw):
+        def valid(key):
+            return type(raw.get(key)) is int and 0<=raw[key]<=2**53-1
+        if not isinstance(raw,dict) or not all(valid(k) for k in ("input_tokens","output_tokens")):
+            return cls({})
+        counts={k:raw[k] for k in ("input_tokens","output_tokens")}
+        for key,parent in (("cached_input_tokens","input_tokens"),("reasoning_output_tokens","output_tokens")):
+            if valid(key) and raw[key]<=raw[parent]:counts[key]=raw[key]
+        return cls(counts)
+
+    def add_to(self,project):
+        total=project.setdefault("token_usage",{"legacy":True})
+        key="turns" if self.counts else "missing"
+        total[key]=total.get(key,0)+1
+        for field,value in self.counts.items():
+            total[field]=total.get(field,0)+value
+            if field in ("cached_input_tokens","reasoning_output_tokens"):
+                total[field+"_reports"]=total.get(field+"_reports",0)+1
+        if self.counts:return f"已返回结果，正在校验 · 输出 {self.counts['output_tokens']} tokens"
+        return "已返回结果，正在校验"
+
 def execute(p, n, notify, cancel):
     body, schema=prompt(p,n)
     exe=cli()
@@ -180,6 +208,7 @@ def execute(p, n, notify, cancel):
         threading.Thread(target=pipe,daemon=True).start()
         threading.Thread(target=feed,daemon=True).start()
         error=tail=""
+        reported=False
         started=time.monotonic()
         try:
             while True:
@@ -195,9 +224,10 @@ def execute(p, n, notify, cancel):
                 if not isinstance(e,dict): continue
                 kind=e.get("type")
                 if kind=="turn.started": notify("已接收任务，正在处理")
-                if kind=="turn.completed":
-                    usage=e.get("usage",{})
-                    notify(f"已返回结果，正在校验 · 输出 {usage.get('output_tokens',0)} tokens")
+                # Each ephemeral exec runs a single turn. Ignore replayed terminal events.
+                if kind=="turn.completed" and not reported:
+                    reported=True
+                    notify(TurnUsage.read(e.get("usage")))
                 if kind in ("error","turn.failed"):
                     error=short_error(str(e.get("message") or (e.get("error") or {}).get("message","")))
                 if kind=="item.started" and e.get("item",{}).get("type") in ("command_execution","mcp_tool_call","collab_tool_call"):

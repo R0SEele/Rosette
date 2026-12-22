@@ -94,7 +94,7 @@ def record(p,role,source,problem,suggestion=""):
     p.setdefault("incidents",[]).insert(0,dict(id=uuid.uuid4().hex,time=int(time.time()*1000),role=role,
         source=source,problem=problem[:1200],suggestion=suggestion[:800],rule=""))
 
-def lessons(jobs,p,role):
+def lesson_sources(jobs,p,role):
     def compatible(other,owner):
         current=domains.modules_for(p)
         previous=domains.modules_for(other)
@@ -105,9 +105,17 @@ def lessons(jobs,p,role):
     for other in jobs:
         for entry in other.get("incidents",[]):
             if not entry["rule"] or role not in ("lead","review",entry["role"]):continue
-            if other["id"]!=p["id"] and not compatible(other,entry["role"]):continue
-            rules.append((entry["time"],entry["role"],entry["rule"]))
-    return [dict(role=r,rule=s) for r,s in list(dict.fromkeys((r,s) for _,r,s in sorted(rules,reverse=True)))[:8]]
+            if other["id"]!=p["id"] and (entry.get("scope")=="project" or not compatible(other,entry["role"])):continue
+            rules.append(dict(time=entry["time"],role=entry["role"],rule=entry["rule"],origin=other["id"],
+                              title=other.get("title",""),scope=entry.get("scope","related")))
+    matches={}
+    for row in sorted(rules,key=lambda r:-r["time"]):
+        matches.setdefault((row["role"],row["rule"]),row)
+        if len(matches)==8:break
+    return list(matches.values())
+
+def lessons(jobs,p,role):
+    return [dict(role=r["role"],rule=r["rule"]) for r in lesson_sources(jobs,p,role)]
 
 BUILTINS={
     "delivery":dict(name="工程交付报告",body="# {{项目名称}}\n\n{{项目目标}}\n\n## 实现路线\n{{实现路线}}\n\n## 需求确认\n{{需求确认}}\n\n## 接口约定\n{{接口约定}}\n\n## 验收要求\n{{验收要求}}\n\n## 分工与交付\n{{交付清单}}\n\n## 独立审查\n{{审查结果}}"),
@@ -277,6 +285,8 @@ def render(p,kind,layout,fields):
         state=quality.inspect(p)
         detail="、".join(state["missing"])
         result="> "+("草稿 · " if not state["can_accept"] else "")+state["target"]+" · "+state["summary"]+(" · 待补 "+detail if detail else "")+" · 未验证实机\n\n"+result
+    elif p.get("required_checks") and not quality.inspect(p)["can_accept"]:
+        result="> 草稿 · 本轮交付检查尚未全部通过。\n\n"+result
     return result.rstrip()+"\n"
 
 def outputs(p):

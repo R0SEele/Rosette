@@ -20,10 +20,110 @@ public partial class Shell {
     }
     void CompanionShot(string name,Companion window){
         window.UpdateLayout();
-        var bmp=new RenderTargetBitmap((int)window.Width*2,(int)window.Height*2,192,192,PixelFormats.Pbgra32);
+        var bmp=new RenderTargetBitmap((int)Math.Ceiling(window.ActualWidth*2),(int)Math.Ceiling(window.ActualHeight*2),192,192,PixelFormats.Pbgra32);
         bmp.Render((Visual)window.Content);
         var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bmp));
         using var file=File.Create(Path.Combine(test,name+".png"));encoder.Save(file);
+    }
+    void SpeechShot(string name){
+        var view=pet.BubbleView;
+        Expect(pet.BubbleOpen&&view!=null,"missing desktop reminder");
+        Expect(PresentationSource.FromVisual(view)!=null,"native popup is not visible");
+        view.Measure(new Size(300,500));
+        view.Arrange(new Rect(view.DesiredSize));
+        view.UpdateLayout();
+        var bmp=new RenderTargetBitmap((int)Math.Ceiling(view.ActualWidth*2),(int)Math.Ceiling(view.ActualHeight*2),192,192,PixelFormats.Pbgra32);
+        bmp.Render(view);
+        var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bmp));
+        using var file=File.Create(Path.Combine(test,name+".png"));encoder.Save(file);
+    }
+    static void DeskClick(FrameworkElement root,string caption){
+        root.UpdateLayout();
+        var button=Descendants<Button>(root).FirstOrDefault(b=>b.Tag as string==caption||b.ToolTip as string==caption||
+            Descendants<TextBlock>(b).Any(t=>t.Text==caption));
+        Expect(button!=null&&button.IsEnabled,"missing desktop button: "+caption);
+        button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    }
+    async Task TestDesk(){
+        Expect(Companion.Fit(2900,1350,388,400,-1920,0,0,1080)==(-388,680),"monitor removal");
+        Expect(Companion.Fit(-2500,-800,388,140,-1920,-200,0,800)==(-1920,-200),"left monitor");
+        var panel=new Rect(1450,520,388,420);
+        Expect(!Companion.AvoidPanel(new Rect(1700,795,112,128),panel,new Rect(0,0,1920,1080)).IntersectsWith(panel),"old pet position overlaps panel");
+        Expect(pet.BubbleOpen&&CaptureDesk(project).Percent==0,"approval alert missing");
+        SpeechShot("speech-approval");
+        DeskClick(pet.BubbleView,"关闭气泡");
+        UpdateCompanions(project.DeepClone());
+        Expect(!pet.BubbleOpen,"poll repeated a dismissed alert");
+        pet.PetClick();SpeechShot("speech-quiet");DeskClick(pet.BubbleView,"免打扰");
+        Expect(companions.Quiet,"quiet action failed");
+        pet.PetClick();
+        var sample=project.DeepClone();
+        sample["status"]="working";sample["stage"]="working";
+        sample["token_usage"]=JsonNode.Parse("""{"input_tokens":16240,"output_tokens":2596,"cached_input_tokens":10800,"cached_input_tokens_reports":3,"turns":3}""");
+        var tasks=sample.A("nodes");
+        tasks[1]["state"]="done";
+        tasks[2]["title"]="实现多通道同步采样";
+        tasks[3]["title"]="开发实时波形监视器";
+        for(int i=2;i<=3;i++){
+            tasks[i]["state"]="active";
+            tasks[i]["started"]=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()-(i==2?156000:89000);
+        }
+        var state=CaptureDesk(sample);
+        Expect(state.Percent==29&&state.Active.Length==2&&state.Tokens==18836.ToString("N0"),"wrong dashboard totals");
+        UpdateCompanions(sample);
+        CompanionShot("strip-work",strip);CompanionShot("pet-work",pet);
+        var visual=strip.Content;
+        UpdateCompanions(sample.DeepClone());
+        Expect(ReferenceEquals(strip.Content,visual),"identical poll recreated desktop UI");
+        pet.PetClick();SpeechShot("speech-work");
+        SetPalette(true);CompanionShot("strip-work-dark",strip);SpeechShot("speech-work-dark");SetPalette(false);
+        DeskClick(strip,"用量明细");CompanionShot("strip-tokens",strip);
+        DeskClick(strip,"用量明细");
+        pet.PetClick();
+        Expect(!pet.BubbleOpen,"manual bubble remained open");
+        sample["title"]=new string('工',52);
+        tasks[4]["state"]="active";tasks[4]["title"]=new string('测',60);
+        UpdateCompanions(sample);CompanionShot("strip-long",strip);
+        Expect(strip.ActualWidth<=390&&strip.ActualHeight<510,"long task overflow");
+        sample["status"]="paused";
+        foreach(var t in tasks.Where(n=>n.S("state")=="active"))t["state"]="pending";
+        UpdateCompanions(sample);CompanionShot("pet-sleep",pet);
+        sample["status"]="working";sample["stage"]="checking";
+        UpdateCompanions(sample);CompanionShot("pet-check",pet);
+        sample["stage"]="working";sample["status"]="working";tasks[2]["state"]="active";tasks[3]["state"]="active";
+        sample["title"]=project.S("title");
+        UpdateCompanions(sample);
+        DeskClick(strip,"收起详情");CompanionShot("strip-mini",strip);DeskClick(strip,"展开详情");
+        tasks[4]["title"]="验证数据链路";
+        for(int i=2;i<=4;i++)tasks[i]["state"]="done";
+        tasks[5]["state"]="active";tasks[5]["started"]=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()-34000;
+        sample["stage"]="checking";
+        sample["token_usage"]=JsonNode.Parse("""{"input_tokens":27654,"output_tokens":4846,"turns":5}""");
+        UpdateCompanions(sample);CompanionShot("sample-check",strip);
+        tasks[5]["state"]="done";sample["status"]="ready";sample["quality"]["can_accept"]=true;
+        sample["token_usage"]=JsonNode.Parse("""{"input_tokens":35452,"output_tokens":5918,"turns":6}""");
+        UpdateCompanions(sample);CompanionShot("sample-ready",strip);
+        sample["status"]="done";UpdateCompanions(sample);CompanionShot("sample-done",strip);
+        tasks[2]["state"]="pending";tasks[3]["state"]="pending";tasks[4]["state"]="pending";tasks[5]["state"]="pending";
+        sample["status"]="failed";tasks[2]["state"]="failed";
+        UpdateCompanions(sample);CompanionShot("strip-failed",strip);
+        UpdateCompanions(project);
+        Expect(!pet.BubbleOpen,"quiet mode showed alert");
+        DeskClick(strip,"收起详情");CompanionShot("strip-folded",strip);
+        LoadCompanions();
+        Expect(companions.Quiet&&companions.Folded&&strip.ActualHeight<130,"lost desktop settings");
+        DeskClick(strip,"展开详情");ToggleQuiet();
+        var changed=project.DeepClone();
+        changed["id"]="different";
+        UpdateCompanions(changed);Expect(pet.BubbleOpen,"project switch missing alert");
+        DeskCommand(CaptureDesk(changed),"primary");
+        Expect(!Modal,"wrong project action");
+        UpdateCompanions(project);
+        pet.PetClick();SpeechShot("speech-manual");DeskClick(pet.BubbleView,"核对方案");
+        await IdleTest();
+        Expect(Modal&&!pet.BubbleOpen,"pet did not open approval");
+        Dismiss();
+        DeskClick(strip,"问工程师");await IdleTest();Expect(Modal,"desk Q&A unavailable");Dismiss();
     }
     ComboBox Level(string role="")=>Descendants<ComboBox>(Sheet).Single(c=>c.Tag as string=="effort:"+role);
     void PickEffort(string role,string id){
@@ -141,6 +241,7 @@ public partial class Shell {
         Expect(meta.S("effort")=="medium"&&strip.IsVisible&&pet.IsVisible,"preferences or companion lost");
         LoadCompanions();
         Expect(companions.Strip&&companions.Pet,"widget persistence");
+        CompanionShot("strip-empty",strip);
         SaveDisplay(true,1.1,false);
         dark=false;scale=1;yahei=true;ReadDisplay();
         Expect(dark&&scale==1.1&&!yahei,"saved display preferences not read");
@@ -207,6 +308,7 @@ public partial class Shell {
         Expect(nodes[0].S("requested_model")=="demo-pro","lead model ignored");
         Expect(nodes[0].S("requested_effort")=="high","architect effort ignored");
         CompanionShot("strip",strip);CompanionShot("pet-wait",pet);
+        await TestDesk();
         ShowOffer(NewVersion(release));ToastHost.Visibility=Visibility.Collapsed;
         await Snap("update-offer");ShowOffer(null);
         ProjectModels();await WaitModels();
@@ -252,10 +354,22 @@ public partial class Shell {
         Expect(nodes.Count==4,"remove task");Act("undo_remove");await IdleTest();
         Expect(nodes.Count==6,"undo");
         Go("skills");await skillLoading;await Snap("skills");ToggleTheme();await Snap("skills-dark");ToggleTheme();
-        Go("flow");Approve();await IdleTest();await Snap("confirm");await ClickTest("确认派工");
+        Go("flow");Approve();await IdleTest();await Snap("confirm");
+        var cpu=Descendants<ComboBox>(Sheet).Single(c=>c.Tag as string=="arm-target");
+        Expect(cpu.Key()==""&&cpu.Items.Count==8,"processor selection missing or assumed");
+        cpu.BringIntoView();await Snap("validation-options");await ClickTest("确认派工");
         var runGraph=world;
         await AwaitState("ready");
         Expect(world==runGraph,"background update recreated graph");
+        Expect(project.B("collaboration")&&File.Exists(Path.Combine(project["shared"].S("path"),"hardware","ports.csv")),"shared snapshot absent");
+        Expect(nodes[2]["receipt"].Keys("reads").Contains("hardware/ports.csv")&&nodes[4]["receipt"].A("reads").Count==3,"missing transitive inputs");
+        Expect(nodes[2]["receipt"].A("bindings").First().S("value")=="115200","missing matched interface");
+        Handoffs();await Snap("handoffs");
+        var filter=Descendants<ComboBox>(Sheet).Single();filter.SelectedIndex=2;await Snap("handoff-detail");
+        Expect(Descendants<TextBlock>(Sheet).Any(t=>t.Text.Contains("两处原文一致")),"interface evidence missing");
+        Dismiss();
+        Expect(CaptureDesk(project).Percent<100&&CaptureDesk(project).Step==3,"review counted as acceptance");
+        CompanionShot("strip-ready",strip);SpeechShot("speech-ready");
         Expect(nodes.All(n=>n.S("state")=="done"&&n.I("attempt")==1),"task loss or duplicate");
         Expect(nodes[1].S("requested_model")=="demo-standard"&&nodes[2].S("requested_model")=="demo/firmware-v2"&&nodes.Last().S("requested_model")=="demo-mini","model dispatch failed");
         Expect(nodes[1].S("requested_effort")=="medium"&&nodes.Last().S("requested_effort")=="low","per-role reasoning ignored");
@@ -282,14 +396,20 @@ public partial class Shell {
         Descendants<TextBox>(Sheet).Single().Text="核对采样异常时的缓冲区处理。";
         await ClickTest("保存经验");ToastHost.Visibility=Visibility.Collapsed;await Snap("lessons");
         Expect(project.A("incidents")[0].S("rule")!="","lesson not kept");
+        SaveDecision(nodes[1]);UpdateLayout();
+        Descendants<TextBox>(Sheet).Single().Text="先确认串口约定，再分配固件任务。";
+        await ClickTest("保存经验");ToastHost.Visibility=Visibility.Collapsed;
+        Expect(project.A("matched_rules").Count==2&&project.A("incidents")[0].S("scope")=="project","local decision rule missing");
+        await Snap("memory");
         Go("flow");Improve();UpdateLayout();
         Descendants<TextBox>(Sheet).Single().Text="在上位机增加串口丢帧统计";
         await Snap("improve");await ClickTest("开始优化");await AwaitState("ready");
         Expect(nodes[3]["result"].A("files")[0].S("content")=="# offline test\nlost_frames = 0","incomplete batch assembly");
-        Expect(nodes[3].I("attempt")==3&&nodes[4].I("attempt")==3&&nodes[2].I("attempt")==2&&nodes.Last().S("role")=="review","wrong optimization scope");
+        Expect(nodes[3].I("attempt")==2&&nodes[4].I("attempt")==3&&nodes[2].I("attempt")==2&&nodes.Last().S("role")=="review","wrong optimization scope");
         await Snap("optimized");
         Go("flow");Act("accept");await IdleTest();
         Expect(project.S("status")=="done","accept");
+        Expect(CaptureDesk(project).Percent==100,"acceptance missing");
         CompanionShot("pet-done",pet);CompanionShot("strip-done",strip);
         Overview();await ClickTest("复制项目配置");UpdateLayout();
         Expect(Descendants<TextBox>(Sheet).Any(t=>t.Text==project.S("goal")),"clone goal");
@@ -324,7 +444,8 @@ public partial class Shell {
         Go("home");idea="想做一台便携式采集仪";Create("mcu");
         await ClickTest("开始规划");await AwaitState("clarifying");
         Expect(nodes.Count==1,"premature dispatch");
-        Clarify();await Snap("clarify");
+        SpeechShot("speech-question");CompanionShot("pet-question",pet);
+        DeskClick(pet.BubbleView,"答复架构师");Expect(Modal,"reply shortcut");await Snap("clarify");
         var reply=Descendants<TextBox>(Sheet).Where(x=>!x.IsReadOnly).Last();
         Expect(Descendants<TextBox>(Sheet).Count(x=>x.IsReadOnly)==2,"questions not selectable");
         await ClickTest("FreeRTOS");
@@ -357,7 +478,11 @@ public partial class Shell {
         picked.BringIntoView();Descendants<ScrollViewer>(Sheet).First().ScrollToBottom();await Snap("team");
         await ClickTest("开始规划");await AwaitState("approval");
         Expect(nodes.Count==13&&nodes[11].S("id")=="T11","full team lost tasks");
+        Expect(asList,"large teams should open in list view");
         await Snap("team-flow");
+        var savedWidth=Width;var savedHeight=Height;
+        Width=940;Height=610;await Snap("small-team");SetPalette(true);await Snap("small-team-dark");SetPalette(false);
+        Width=savedWidth;Height=savedHeight;
         WindowState=WindowState.Minimized;
         await Poll();
         Expect(strip.IsVisible&&pet.IsVisible,"companions minimized with main window");
@@ -365,6 +490,7 @@ public partial class Shell {
         SaveCompanions(companions with{Strip=false});
         Expect(strip==null&&pet.IsVisible,"hiding strip removed pet");
         SaveCompanions(companions with{Pet=false});Expect(pet==null,"pet did not close");
+        SaveCompanions(companions with{Strip=true,Pet=true});
         Go("home");idea="离线验证高云交付";team="auto";draftRoot=dir;Create("fpga");
         UpdateLayout();
         var family=OtherOptions().ElementAt(1);
@@ -373,10 +499,22 @@ public partial class Shell {
         Approve();await IdleTest();await ClickTest("确认派工");
         for(int i=0;i<90&&VisualState(nodes[1])!="fixing";i++){await Task.Delay(100);await Refresh(false);}
         Expect(DisplayStage(project)=="repairing"&&ProgressText().Contains("自动复审")&&project.S("delivery")=="","automated repair missing");
+        DeskClick(strip,"task:T1");
+        Expect(page=="flow"&&selected=="T1","did not focus active task");
+        CompanionShot("strip-repair",strip);
         await Snap("auto-repair");
+        WindowState=WindowState.Minimized;
+        DeskClick(strip,"暂停");await IdleTest();await AwaitState("paused");
+        Expect(WindowState==WindowState.Minimized&&strip.IsVisible,"pause restored the main window");
+        CompanionShot("strip-paused",strip);
+        DeskClick(strip,"继续");await IdleTest();
+        Expect(WindowState==WindowState.Minimized&&IsRunning,"resume failed while minimized");
         await AwaitState("ready");
-        Expect(nodes[1].I("attempt")==2&&nodes.Last().I("attempt")==2&&project["repair"].I("round")==1,"repair did not reach re-review");
+        Expect(nodes[1].I("attempt")==3&&nodes.Last().I("attempt")==2&&project["repair"].I("round")==1,"repair did not reach re-review");
+        WindowState=WindowState.Normal;
         Expect(DisplayStage(project)=="build"&&project.S("delivery")=="","incomplete release was published");
+        Expect(CaptureDesk(project).Percent<100&&CaptureDesk(project).Step==2,"blocked build shown as delivered");
+        CompanionShot("strip-build",strip);SpeechShot("speech-build");
         Expect(Directory.Exists(project.S("build_input"))&&File.Exists(Path.Combine(project.S("build_input"),"fpga","design.gprj")),"no build inputs");
         Diagnostics(project);await Snap("diagnostics");Dismiss();
         Expect(!project["quality"].B("can_accept")&&!Descendants<TextBlock>(Body).Any(t=>t.Text=="确认验收"),"missing output allowed");

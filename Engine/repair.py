@@ -94,7 +94,7 @@ def invalidate(p,targets,issues,extra=None):
             n["paths"].extend((extra or {}).get(key,[]))
             n["retry_count"]=0
         n.update(state="pending",result=None,started=None,finished=None,error="")
-        for field in ("retry_hint","partial","batch_run","small_batches"):n.pop(field,None)
+        for field in ("retry_hint","partial","batch_run","small_batches","receipt","checkpoint"):n.pop(field,None)
         n.pop("used_skills",None)
     for k in ("delivery","build","validation","hold","phase","build_candidate","build_input"):p.pop(k,None)
     p["status"]="working"

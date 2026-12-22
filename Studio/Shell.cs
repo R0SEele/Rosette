@@ -168,7 +168,8 @@ public partial class Shell:Window{
         else if(r["project"]!=null)project=r["project"];
         else if(!projects.Any(p=>p.S("id")==pid)){await Refresh(true,"");return;}
         UpdateCompanions(project);
-        if(old!=pid){selected="";zoom=1;pan=new Vector();ClearSkillEdits();}
+        if(old!=pid){selected="";zoom=1;pan=new Vector();asList=project.A("nodes").Count>8;overviewGraph=false;ClearSkillEdits();}
+        if(before.A("nodes").Count<=8&&project.A("nodes").Count>8)asList=true;
         if(force||old!=pid){Render();return;}
         if(page=="home"){UpdateRecentProjects();return;}
         if(r["project"]==null||Modal)return;
@@ -343,8 +344,8 @@ public partial class Shell:Window{
                     if(meta.S("codex_model")!=models.Main.Value||meta.S("effort")!=models.Main.Effort)
                         meta=await engine.Call("default_model",new{codex_model=models.Main.Value,effort=models.Main.Effort});
                     EnableChecks(auto.IsChecked==true,background.IsChecked==true);
-                    SaveCompanions(companions with{Strip=showStrip.IsChecked==true,Pet=showPet.IsChecked==true});
                     SaveDisplay(theme.Key()=="dark",int.Parse(sizes.Key())/100.0,face.Key()=="yahei");
+                    SaveCompanions(companions with{Strip=showStrip.IsChecked==true,Pet=showPet.IsChecked==true,Quiet=quietPet.IsChecked==true});
                 });
             },708);
     }

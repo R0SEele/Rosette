@@ -19,7 +19,7 @@ public partial class Shell {
             foreach(var t in matches.OrderByDescending(t=>t.S("path")!="")){
                 string k=t.S("id");var exists=t.S("path")!="";
                 var act=H(exists?Ui.Tag("已检测",true):Txt("未检测",12,Muted),
-                    exists?Btn(k=="ssh"?"设备":"启动",()=>{if(k=="ssh")Go("devices");else Launch(k);},"arrow-up-right").Gap(10):null,
+                    exists&&k is not ("arm" or "node")?Btn(k=="ssh"?"设备":"启动",()=>{if(k=="ssh")Go("devices");else Launch(k);},"arrow-up-right").Gap(10):null,
                     Btn("配置",()=>ToolDetail(t),"settings-2","bare").Gap(4));
                 list.Put(ListItem(RoleIcon(t.Keys("roles")[0]),t.S("name"),Roles(t)+"    ·    "+(t.A("ext").Count>0?string.Join("  ",t.Keys("ext").Take(5).Select(v=>"."+v)):"系统工具"),act));
             }
@@ -71,7 +71,7 @@ public partial class Shell {
         var panel=V(Label("程序位置"+(t.S("source")==""?"":"  ·  "+t.S("source"))),Mono(t.S("path")==""?"尚未检测到":t.S("path")),t.B("stale")?Txt("原绑定已失效，已尝试自动查找。",13,Wine):null,Label("适用岗位"),Desc(Roles(t)),Label("文件格式"),Desc(Join(t.Keys("ext"))),
             Label("操作范围"),Desc(t.S("note")==""?"支持手动启动和打开兼容文件。":t.S("note")));
         var actions=Wrap(Btn("指定程序",()=>Bind(k),"folder-open").Gap(0,5,7));
-        if(t.S("path")!=""&&k!="ssh")actions.Put(Btn("启动",()=>Launch(k),"arrow-up-right").Gap(0,5,7));
+        if(t.S("path")!=""&&k is not ("ssh" or "arm" or "node"))actions.Put(Btn("启动",()=>Launch(k),"arrow-up-right").Gap(0,5,7));
         if(t.B("custom"))actions.Put(Btn("移除绑定",()=>Ask("移除软件绑定？","保留软件和文件。内置软件会重新检测安装路径。","移除",()=>UpdateTools(new{remove=k}),true),"trash-2","danger").Gap(0,5,7));
         if(t.S("path")!=""&&t.A("ext").Count>0&&k is not ("mat" or "viv" or "ren" or "cubeide" or "imager" or "ssh")){
             actions.Put(Btn("打开工程文件",()=>{

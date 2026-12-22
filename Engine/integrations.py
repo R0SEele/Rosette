@@ -27,7 +27,9 @@ add("mx","STM32CubeMX","firmware","stm32","ioc","STM32CubeMX/STM32CubeMX.exe|STM
 add("keil","Keil µVision 5","firmware","stm32 ra gd32 nrf imxrt","uvprojx uvproj","Keil_v5/UV4/UV4.exe|Keil/UV4/UV4.exe","读取目标和芯片，显式构建与日志回读。禁止自动下载到设备。")
 add("cubeide","STM32CubeIDE","firmware","stm32","project cproject","ST/STM32CubeIDE*/STM32CubeIDE/stm32cubeide.exe","使用独立的 IDE 工作区。已有项目需从 IDE 导入。")
 add("ren","瑞萨 e² studio / FSP","firmware","ra rx rl78","project cproject xml","Renesas/RA/*/eclipse/e2studio.exe|Renesas/e2_studio*/eclipse/e2studio.exe","读取 configuration.xml 和工程描述。使用独立 IDE 工作区。芯片系列支持取决于已安装工具链。")
-add("iar","IAR Embedded Workbench","firmware","stm32 ra rx rl78 gd32 nrf imxrt avr","eww ewp","IAR Systems/*/common/bin/IarIdePm.exe")
+add("iar","IAR Embedded Workbench","firmware","stm32 ra rx rl78 gd32 nrf imxrt avr","eww ewp","IAR Systems/*/common/bin/IarIdePm.exe","共享工程核对 EWP 的配置和本地文件引用。构建需在 IAR 内完成。")
+add("arm","Arm Compiler 6","firmware","stm32 ra gd32 nrf imxrt","","Keil_v5/ARM/ARMCLANG/bin/armclang.exe|Keil/ARM/ARMCLANG/bin/armclang.exe","派工时指定 Cortex-M 内核，逐个编译固件 C 文件。仅生成临时目标文件，不链接或烧录。")
+add("node","Node.js","software frontend backend qa","","","nodejs/node.exe","派工时可要求检查 JavaScript 语法。不会运行脚本或安装依赖。")
 add("ard","Arduino IDE","firmware","arduino esp rp","ino","Arduino IDE/Arduino IDE.exe")
 add("vscode","Visual Studio Code","software frontend backend firmware robot fpga qa","","code-workspace py c h cpp txt md json v sv vhd ts js html css rs","Microsoft VS Code/Code.exe","打开产品目录或源码。扩展由本机环境提供。")
 add("mat","MATLAB / Simulink","simulation robot","","m mlx slx mdl","Matlab*/bin/matlab.exe|MATLAB/*/bin/matlab.exe","仅启动应用。模型和脚本由你在软件内打开。")
@@ -214,6 +216,14 @@ def manifest(p):
     report["target"]=quality.target(p)
     report["quality"]=quality.inspect(p)
     report["validation"]=p.get("validation",{}).get("checks",[])
+    if p.get("required_checks"):
+        report["required_checks"]=p["required_checks"]
+        report["evidence"]=p.get("validation",{}).get("evidence",{})
+        report["source_sha256"]=quality.fingerprint(p)
+    if p.get("collaboration"):
+        report["handoffs"]=[dict(task=n["id"],edition=n.get("edition"),inputs=n["receipt"]["inputs"],
+                                reads=n["receipt"]["reads"],files=n["receipt"]["files"],
+                                bindings=n["receipt"].get("bindings",[])) for n in p["nodes"] if n.get("receipt")]
     report["repair_rounds"]=p.get("repair",{}).get("round",0)
     if p.get("build"):
         report["build"]=dict(source=p["build"]["source"],files={Path(i["path"]).name:i["digest"] for i in p["build"]["items"]})
