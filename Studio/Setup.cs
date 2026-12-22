@@ -43,9 +43,9 @@ public partial class Shell {
     async Task<bool> ChooseMigration(){
         var result=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         migrationChoice=result;
-        Dialog("欢迎使用 Rosette 1.4.0",V(H(Mark(46),Txt("墨玫工程工作台",20,Ink,true).Gap(14)),
-            Label("首次安装"),Desc("已经用过 1.0？退出旧版后，选择旧程序旁的 data 文件夹。这里只复制项目数据库、设备与显示设置，原数据和工作区都将保留。"),
-            Btn("从 1.0 导入数据",()=>{
+        Dialog("欢迎使用 Rosette "+VersionText,V(H(Mark(46),Txt("墨玫工程工作台",20,Ink,true).Gap(14)),
+            Label("首次安装"),Desc("已经用过便携版？退出旧版后，选择旧程序旁的 data 文件夹。这里只复制项目数据库、设备与显示设置，原数据和工作区都将保留。"),
+            Btn("从便携版导入数据",()=>{
                 var picker=new OpenFolderDialog{Title="选择原 Rosette 目录中的 data 文件夹"};
                 if(picker.ShowDialog(this)!=true)return;
                 Run(async()=>{
@@ -63,7 +63,7 @@ public partial class Shell {
         var auto=Check("自动检查 GitHub 发布的新版本",File.Exists(AutoMarker));
         var path=RootPicker(meta.S("root"));
         var cli=Txt(meta.S("cli")==""?"未检测到 Codex CLI":meta.S("cli"),14,meta.S("cli")==""?Wine:Green,true);
-        var guide=V(H(Mark(44),V(Txt("准备好你的工程环境",19,Ink,true),Desc("Rosette  1.4.0   ·   Windows x64")).Gap(14)),
+        var guide=V(H(Mark(44),V(Txt("准备好你的工程环境",19,Ink,true),Desc("Rosette  "+VersionText+"   ·   Windows x64")).Gap(14)),
             Rule().Gap(0,15),Label("本机执行服务"),Row(null,cli,Btn("重新检测",()=>Run(async()=>{
                 meta=await engine.Call("rescan_cli");modelCatalog=null;cli.Text=meta.S("cli")==""?"未检测到 Codex CLI":meta.S("cli");
                 cli.Foreground=C(meta.S("cli")==""?Wine:Green);Sidebar();
@@ -77,7 +77,7 @@ public partial class Shell {
                 draftRoot=meta.S("root");
             }
             EnableChecks(auto.IsChecked==true);
-            File.WriteAllText(WelcomeMarker,"1.4.0");
+            File.WriteAllText(WelcomeMarker,VersionText);
             Dismiss();Render();Notice("设置已保存，可从左下角再次打开启动向导。");
         }),626);
     }

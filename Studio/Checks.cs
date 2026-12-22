@@ -76,9 +76,22 @@ public partial class Shell {
         Expect(Scheduler.Select(queue,0).Select(x=>x.task).SequenceEqual(["1","4","2"]),"rotation or dependency failure");
         queue[0]["limit"]=1;
         Expect(Scheduler.Select(queue,1).Select(x=>x.task).SequenceEqual(["4","1"]),"project concurrency failure");
-        Expect(ParseRelease(JsonNode.Parse("""{"tag_name":"v1.4.0"}"""))==null,"same version offered");
-        var release=JsonNode.Parse("""{"tag_name":"v1.5","assets":[{"name":"Rosette-Setup.exe","size":101}]}""");
-        release["assets"][0]["browser_download_url"]=Repo+"/releases/download/v1.5/Rosette-Setup.exe";
+        Expect(File.ReadAllText(Path.Combine(root,"Engine","VERSION")).Trim()==VersionText,"client / engine version mismatch");
+        Expect(ParseRelease(new JsonObject{["tag_name"]="v"+VersionText})==null,"same version offered");
+        Expect(ParseRelease(new JsonObject{["tag_name"]="v1.0"})==null,"old version offered");
+        var nextTag=$"v{CurrentVersion.Major}.{CurrentVersion.Minor}.{CurrentVersion.Build+1}";
+        var release=JsonNode.Parse("""{"assets":[{"name":"Rosette-Setup.exe","size":101}]}""");
+        release["tag_name"]=nextTag;
+        var limited=ReleasePage(Repo+"/releases/tag/"+nextTag);
+        Expect(NewVersion(limited)==NewVersion(release),"release page fallback");
+        try{ParseRelease(limited);throw new Exception("download offered without digest");}catch(InvalidDataException){}
+        foreach(var bad in new[]{Repo+"/releases/tag/"+nextTag+"-beta",Repo+".invalid/releases/tag/"+nextTag}){
+            try{ReleasePage(bad);throw new Exception("unexpected release URL accepted");}catch(InvalidDataException){}
+        }
+        release["body"]="# 公告\r\n\r\n**更新说明**\n\n更多信息";
+        Expect(ReleaseSummary(release)=="更新说明","release notes preview");
+        var assetUrl=Repo+"/releases/download/"+nextTag+"/Rosette-Setup.exe";
+        release["assets"][0]["browser_download_url"]=assetUrl;
         Expect(NewVersion(release)!=null,"missing installer suppressed release notice");
         foreach(var flag in new[]{"draft","prerelease"}){
             release[flag]=true;
@@ -90,6 +103,8 @@ public partial class Shell {
         try{ParseRelease(release);throw new Exception("missing digest accepted");}catch(InvalidDataException){}
         release["assets"][0]["digest"]="sha256:"+new string('a',64);
         Expect(ParseRelease(release).Size==101,"release not detected");
+        release["assets"][0]["browser_download_url"]=assetUrl.Replace("R0SEele","other");
+        try{ParseRelease(release);throw new Exception("unexpected source accepted");}catch(InvalidDataException){}
         var migrated=Path.Combine(test,"migrated");
         var old=Path.Combine(test,"old");
         Directory.CreateDirectory(old);
@@ -191,7 +206,7 @@ public partial class Shell {
         Expect(nodes[0].S("requested_model")=="demo-pro","lead model ignored");
         Expect(nodes[0].S("requested_effort")=="high","architect effort ignored");
         CompanionShot("strip",strip);CompanionShot("pet-wait",pet);
-        ShowOffer(new Version(1,4,0,0));ToastHost.Visibility=Visibility.Collapsed;
+        ShowOffer(NewVersion(release));ToastHost.Visibility=Visibility.Collapsed;
         await Snap("update-offer");ShowOffer(null);
         ProjectModels();await WaitModels();
         Expect(Level("lead").Key()=="high","architect effort not retained");

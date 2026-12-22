@@ -3,6 +3,7 @@ import json, os, queue, re, shutil, subprocess, tempfile, threading, time, tomll
 from pathlib import Path
 from team import prompt, require
 
+APP_VERSION = Path(__file__).with_name("VERSION").read_text(encoding="ascii").strip()
 HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 def cli():
@@ -112,7 +113,7 @@ def list_models(timeout=8,*,details=False):
                 require(isinstance(reply.get("result"),dict),"本机 Codex 暂时无法列出模型")
                 return reply["result"]
         try:
-            rpc("initialize",dict(clientInfo=dict(name="rosette",title="Rosette",version="1.4.0")),1)
+            rpc("initialize",dict(clientInfo=dict(name="rosette",title="Rosette",version=APP_VERSION)),1)
             rpc("initialized",{})
             models={}
             params=dict(limit=100,includeHidden=False)

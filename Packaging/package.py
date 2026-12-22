@@ -2,21 +2,32 @@
 from pathlib import Path
 import argparse
 import hashlib
+import re
 import shutil
 import subprocess
 import tempfile
 import zipfile
 
 root=Path(__file__).resolve().parents[1]
+version=(root/"Engine/VERSION").read_text(encoding="ascii").strip()
+if not re.fullmatch(r"(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){2}",version) or max(map(int,version.split(".")))>65534:
+    raise SystemExit("Expected a Windows-compatible major.minor.patch version")
 parser=argparse.ArgumentParser()
 parser.add_argument("--nsis",default="makensis")
 parser.add_argument("--out",type=Path,default=root/"dist")
+parser.add_argument("--tag",help="Require the matching release tag and release notes")
 args=parser.parse_args()
+if args.tag is not None:
+    if args.tag!="v"+version:
+        raise SystemExit(f"Tag {args.tag} does not match Engine/VERSION ({version})")
+    if not (root/"docs"/f"{args.tag}.md").read_text(encoding="utf-8").strip():
+        raise SystemExit("Missing release notes")
+
 out=args.out.resolve()
 out.mkdir(exist_ok=True,parents=True)
 setup=out/"Rosette-Setup.exe"
-portable=out/"Rosette-v1.4.0-Windows-x64.zip"
-files=["Rosette.exe","README.md","Engine/SolidPlate.exe"]
+portable=out/f"Rosette-v{version}-Windows-x64.zip"
+files=["Rosette.exe","README.md","Engine/SolidPlate.exe","Engine/VERSION"]
 files += ["Engine/"+name+".py" for name in
           "desktop design devices domains eda_pro engine fixture integrations quality repair runner skillhub storage team verification".split()]
 for directory in ["Engine/runtime","Engine/library","Licenses"]:
@@ -42,6 +53,6 @@ with tempfile.TemporaryDirectory(prefix="rosette-package-") as temp:
     commands=[f'Delete "$INSTDIR\\{f}"' for f in names]
     commands.extend(f'RMDir "$INSTDIR\\{q}"' for q in sorted(dirs,key=lambda x:-len(x.parts)))
     (base/"remove.nsh").write_text("\n".join(commands)+"\n",encoding="utf-8-sig")
-    subprocess.run([args.nsis,"/V2","/INPUTCHARSET","UTF8",f"/DSTAGING={base}",f"/DOUTPUT={setup}",str(root/"Packaging/Setup.nsi")],check=True)
+    subprocess.run([args.nsis,"/V2","/INPUTCHARSET","UTF8",f"/DVERSION={version}",f"/DSTAGING={base}",f"/DOUTPUT={setup}",str(root/"Packaging/Setup.nsi")],check=True)
 (out/"SHA256SUMS.txt").write_text("".join(hashlib.sha256(p.read_bytes()).hexdigest()+"  "+p.name+"\n" for p in [setup,portable]),encoding="ascii")
 print("Packaged",len(files),"files at",out)

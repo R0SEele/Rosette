@@ -328,9 +328,9 @@ public partial class Shell:Window{
         var auto=Check("自动检查新版本",File.Exists(AutoMarker));
         updateInfo=Desc(updateStatus);
         Dialog("显示与运行设置",V(models.Widget.Gap(0,6),Rule().Gap(0,16),Label("外观模式"),theme,Label("界面缩放"),sizes,Desc("100% 使用系统原生比例。小窗口会自动调整布局。"),Label("中文字体"),face,
-            CompanionOptions(),Rule().Gap(0,14),H(Mark(36),V(Txt("Rosette  ·  墨玫",16,Ink,true),Desc("Windows 桌面版 1.4.0    /    .NET 10    /    WPF")).Gap(12)).Gap(0,20),
+            CompanionOptions(),Rule().Gap(0,14),H(Mark(36),V(Txt("Rosette  ·  墨玫",16,Ink,true),Desc("Windows 桌面版 "+VersionText+"    /    .NET 10    /    WPF")).Gap(12)).Gap(0,20),
             auto.Gap(0,14),updateInfo,
-            Wrap(Btn("启动向导",Welcome,"compass").Gap(0,10,8),Btn("检查更新",()=>Run(()=>CheckUpdates(true)),"refresh-cw").Gap(0,10)),
+            Wrap(Btn("启动向导",Welcome,"compass").Gap(0,10,8),Btn("检查更新",()=>Run(()=>CheckUpdates(true)),"refresh-cw").Gap(0,10,8),Btn("版本历史",Releases,"arrow-up-right").Gap(0,10)),
             Label("执行环境"),Desc(meta.S("cli")+"\n最多并行 3 个任务，每项最长 20 分钟。工程工具仅在你确认后运行。")),
             "保存",()=>{
                 if(!models.Valid())return;

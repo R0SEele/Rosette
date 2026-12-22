@@ -2,39 +2,51 @@ name: Rosette Windows release
 on:
   push:
     branches: [main]
-    paths: ['.github/workflows/release.yml']
+    tags: ['v*']
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing stable tag, e.g. v1.4.1'
+        required: true
+        type: string
 
 permissions:
-  contents: write
+  contents: read
+
 concurrency:
-  group: rosette-v1.1-release
+  group: rosette-${{ github.ref_type == 'branch' && github.event_name == 'push' && 'check' || 'release' }}
   cancel-in-progress: false
 
 jobs:
-  release:
+  windows:
     if: github.repository == 'R0SEele/Rosette'
     runs-on: windows-2025
-    timeout-minutes: 20
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/v1.1
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
+          fetch-depth: 0
           persist-credentials: false
+      - name: Verify tag, release notes and commit
+        if: env.RELEASE_TAG != ''
+        run: |
+          $tag = $env:RELEASE_TAG
+          $version = (Get-Content Engine/VERSION -Raw).Trim()
+          if ($tag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$' -or $tag -cne "v$version") { throw 'Tag does not match Engine/VERSION' }
+          if (!(Get-Content -Raw -LiteralPath "docs/$tag.md").Trim()) { throw 'Release notes are empty' }
+          if ((git rev-parse HEAD) -ne (git rev-parse "refs/tags/$tag^{commit}")) { throw 'Tag has moved' }
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
-      - name: Check engine and publish Windows client
-        id: client
-        run: |
-          Push-Location Engine
-          & .\runtime\python.exe -X utf8 -I -B -m unittest -v
-          if ($LASTEXITCODE) { throw 'Engine tests failed' }
-          Pop-Location
-          if ((git rev-parse HEAD) -ne '642db1b48cbb76012f9657548c8411c62f92e9e6') { throw 'Unexpected v1.1 revision' }
-          .\build.ps1
+      - name: Test engine, publish and verify desktop offline
+        run: .\build.ps1 -Verify
       - name: Build portable archive and installer
-        id: pack
+        if: env.RELEASE_TAG != ''
         run: |
           $tool = Join-Path $env:RUNNER_TEMP 'nsis-3.13\Bin\makensis.exe'
           $zip = Join-Path $env:RUNNER_TEMP 'nsis.zip'
@@ -43,24 +55,14 @@ jobs:
             Expand-Archive -LiteralPath $zip -DestinationPath $env:RUNNER_TEMP
           } else {
             choco install nsis -y --no-progress
+            if ($LASTEXITCODE) { throw 'NSIS install failed' }
             $tool = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
           }
-          if (!(Test-Path $tool)) { throw 'NSIS unavailable' }
-          python Packaging/package.py --nsis $tool
-      - name: Publish and verify all files
-        id: publish
+          python -X utf8 Packaging/package.py --nsis $tool --tag $env:RELEASE_TAG
+          if ($LASTEXITCODE) { throw 'Packaging failed' }
+          .\Packaging\verify.ps1 -Tag $env:RELEASE_TAG
+      - name: Verify draft assets and publish
+        if: env.RELEASE_TAG != ''
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          $assets = @('Rosette-Setup.exe','Rosette-v1.1-Windows-x64.zip','SHA256SUMS.txt')
-          $files = $assets | ForEach-Object { (Resolve-Path -LiteralPath (Join-Path dist $_)).Path }
-          gh release create v1.1 --latest=false @files --verify-tag --title 'Rosette 1.1 · 墨玫' --notes-file docs/v1.1.md
-          if ($LASTEXITCODE) { throw 'Release creation failed' }
-          $release = gh release view v1.1 --json url,assets,isDraft,tagName | ConvertFrom-Json
-          if ($LASTEXITCODE -or $release.isDraft -or $release.tagName -ne 'v1.1') { throw 'Release not published' }
-          foreach ($name in $assets) {
-            $file = $release.assets | Where-Object name -eq $name
-            if (!$file -or $file.state -ne 'uploaded' -or $file.size -ne (Get-Item "dist/$name").Length) { throw "Missing $name" }
-          }
-          Write-Output $release.url
-          Get-Content dist/SHA256SUMS.txt
+        run: .\Packaging\publish.ps1 -Tag $env:RELEASE_TAG

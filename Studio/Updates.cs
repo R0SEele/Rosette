@@ -7,6 +7,8 @@ using Microsoft.Win32;
 namespace Rosette;
 
 public partial class Shell {
+    static readonly Version CurrentVersion=typeof(Shell).Assembly.GetName().Version;
+    static string VersionText=>CurrentVersion.ToString(3);
     const string Repo="https://github.com/R0SEele/Rosette";
     const string Latest="https://api.github.com/repos/R0SEele/Rosette/releases/latest";
     static readonly HttpClient client=new(){Timeout=TimeSpan.FromMinutes(8)};
@@ -39,9 +41,8 @@ public partial class Shell {
         var tag=data.S("tag_name");
         if(data.B("prerelease")||data.B("draft")||!tag.StartsWith('v')||!Version.TryParse(tag[1..],out var version))
             throw new InvalidDataException("没有可用的正式版本。");
-        var current=typeof(Shell).Assembly.GetName().Version;
         version=new Version(version.Major,version.Minor,Math.Max(0,version.Build),Math.Max(0,version.Revision));
-        return version>current?version:null;
+        return version>CurrentVersion?version:null;
     }
     internal static ReleaseInfo ParseRelease(JsonNode data){
         var version=NewVersion(data);
@@ -57,18 +58,42 @@ public partial class Shell {
     }
     static HttpRequestMessage Get(string url){
         var req=new HttpRequestMessage(HttpMethod.Get,url);
-        req.Headers.UserAgent.ParseAdd("Rosette-Desktop/1.4.0");
+        req.Headers.UserAgent.ParseAdd("Rosette-Desktop/"+VersionText);
         return req;
+    }
+    static string ReleaseSummary(JsonNode data){
+        var summary=data.S("body").Split('\n',StringSplitOptions.TrimEntries|StringSplitOptions.RemoveEmptyEntries)
+            .FirstOrDefault(s=>!s.StartsWith('#'));
+        return summary==null?"可在版本历史中查看本次更新。":Brief(summary,180);
+    }
+    internal static JsonNode ReleasePage(string url){
+        const string prefix=Repo+"/releases/tag/";
+        if(url==null||!url.StartsWith(prefix,StringComparison.Ordinal))
+            throw new InvalidDataException("无法确认最新发布页，请稍后重试。");
+        var tag=url[prefix.Length..];
+        if(!System.Text.RegularExpressions.Regex.IsMatch(tag,@"\Av[0-9]+\.[0-9]+(?:\.[0-9]+)?\z"))
+            throw new InvalidDataException("最新发布页缺少正式版本号。");
+        // A release page can only advertise a version. Downloads still require the API digest.
+        return new JsonObject{["tag_name"]=tag};
+    }
+    static async Task<JsonNode> LatestRelease(CancellationToken token){
+        using var request=Get(Latest);
+        using var response=await client.SendAsync(request,token);
+        if(response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests){
+            using var page=Get(Repo+"/releases/latest");
+            using var result=await client.SendAsync(page,HttpCompletionOption.ResponseHeadersRead,token);
+            result.EnsureSuccessStatusCode();
+            return ReleasePage(result.RequestMessage.RequestUri.AbsoluteUri);
+        }
+        if(response.StatusCode==HttpStatusCode.NotFound)throw new InvalidOperationException("尚无公开版本，或仓库需要登录。可在浏览器中查看发布页。");
+        response.EnsureSuccessStatusCode();
+        return JsonNode.Parse(await response.Content.ReadAsStringAsync(token));
     }
     void Releases()=>Process.Start(new ProcessStartInfo(Repo+"/releases"){UseShellExecute=true});
     async Task CheckUpdates(bool manual){
         try{
             using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(12));
-            using var request=Get(Latest);
-            using var response=await client.SendAsync(request,timeout.Token);
-            if(response.StatusCode==HttpStatusCode.NotFound)throw new InvalidOperationException("尚无公开版本，或仓库需要登录。可在浏览器中查看发布页。");
-            response.EnsureSuccessStatusCode();
-            var data=JsonNode.Parse(await response.Content.ReadAsStringAsync(timeout.Token));
+            var data=await LatestRelease(timeout.Token);
             if(exiting||!manual&&!File.Exists(AutoMarker))return;
             ShowOffer(NewVersion(data));
             if(!manual)return;
@@ -79,7 +104,8 @@ public partial class Shell {
                 Dialog("Rosette "+offered.ToString(3),V(Desc(ex.Message),Btn("查看发布页",Releases,"arrow-up-right")));
                 return;
             }
-            Dialog("Rosette "+next.Version.ToString(3),V(Desc("安装包来自 GitHub Releases，约 "+(next.Size/1048576)+" MB。下载后会核对 SHA-256。退出 Rosette 后打开安装包升级。"),
+            Dialog("Rosette "+VersionText+" → "+next.Version.ToString(3),V(
+                Desc(ReleaseSummary(data)),Desc("安装包来自 GitHub Releases，约 "+(next.Size/1048576)+" MB。下载后会核对 SHA-256。退出 Rosette 后打开安装包升级。"),
                 Desc(Installed?"沿用原安装位置即可升级，保留个人设置和项目。":"当前为便携版。首次安装时请选择导入旧 data 文件夹。"),
                 Btn("查看发布页",Releases,"arrow-up-right")),"下载更新",()=>Run(async()=>{
                     var save=new SaveFileDialog{Filter="Windows 安装程序|*.exe",FileName="Rosette-Setup.exe",OverwritePrompt=true};
