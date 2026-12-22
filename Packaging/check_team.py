@@ -67,7 +67,7 @@ wire_api = "responses"
 request_max_retries = 0
 stream_max_retries = 0
 ''')
-    product=Path(tmp)/"work"
+    product=Path(tmp).resolve(strict=True)/"work"
     product.mkdir()
     e=engine.Engine(Path(tmp)/"records",execute)
     try:

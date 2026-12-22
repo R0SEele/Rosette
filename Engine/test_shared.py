@@ -33,7 +33,8 @@ class Collaboration(unittest.TestCase):
     def setUp(self):
         folder=tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        root=Path(folder.name)
+        # Match Desktop.create, including when TEMP is a Windows short path.
+        root=Path(folder.name).resolve(strict=True)
         self.db=root/"records"
         self.ws=root/"product"
         self.ws.mkdir()
