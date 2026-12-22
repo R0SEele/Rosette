@@ -1,7 +1,8 @@
 name: Rosette Windows release
 on:
   push:
-    tags: [v1.1]
+    branches: [main]
+    paths: ['.github/workflows/release.yml']
   workflow_dispatch:
 
 permissions:
@@ -19,7 +20,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: refs/tags/v1.1
-          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
@@ -27,9 +28,10 @@ jobs:
         id: client
         run: |
           Push-Location Engine
-          & .\runtime\python.exe -I -B -m unittest -v
+          & .\runtime\python.exe -X utf8 -I -B -m unittest -v
           if ($LASTEXITCODE) { throw 'Engine tests failed' }
           Pop-Location
+          if ((git rev-parse HEAD) -ne '642db1b48cbb76012f9657548c8411c62f92e9e6') { throw 'Unexpected v1.1 revision' }
           .\build.ps1
       - name: Build portable archive and installer
         id: pack
@@ -52,7 +54,7 @@ jobs:
         run: |
           $assets = @('Rosette-Setup.exe','Rosette-v1.1-Windows-x64.zip','SHA256SUMS.txt')
           $files = $assets | ForEach-Object { (Resolve-Path -LiteralPath (Join-Path dist $_)).Path }
-          gh release create v1.1 @files --verify-tag --title 'Rosette 1.1 · 墨玫' --notes-file docs/v1.1.md
+          gh release create v1.1 --latest=false @files --verify-tag --title 'Rosette 1.1 · 墨玫' --notes-file docs/v1.1.md
           if ($LASTEXITCODE) { throw 'Release creation failed' }
           $release = gh release view v1.1 --json url,assets,isDraft,tagName | ConvertFrom-Json
           if ($LASTEXITCODE -or $release.isDraft -or $release.tagName -ne 'v1.1') { throw 'Release not published' }
