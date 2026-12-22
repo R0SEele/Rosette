@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing stable tag, e.g. v1.4.1'
+        description: 'Existing stable tag, e.g. v1.0.0'
         required: true
         type: string
 
@@ -58,9 +58,23 @@ jobs:
             if ($LASTEXITCODE) { throw 'NSIS install failed' }
             $tool = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
           }
-          python -X utf8 Packaging/package.py --nsis $tool --tag $env:RELEASE_TAG
+          $argsList = @('--nsis', $tool, '--tag', $env:RELEASE_TAG)
+          $last = Invoke-RestMethod 'https://api.github.com/repos/R0SEele/Rosette/releases/latest' -Headers @{Authorization="Bearer $env:GH_TOKEN"}
+          if ($last.tag_name -cmatch '^v\d+\.\d+\.\d+$' -and [version]$last.tag_name.Substring(1) -lt [version]$env:RELEASE_TAG.Substring(1)) {
+            $name = "Rosette-$($last.tag_name)-Windows-x64.zip"
+            $asset = $last.assets | Where-Object name -CEQ $name
+            $url = "https://github.com/R0SEele/Rosette/releases/download/$($last.tag_name)/$name"
+            if ($asset.browser_download_url -cne $url -or $asset.digest -cnotmatch '^sha256:[0-9a-f]{64}$') { throw 'Unverified base package' }
+            $previous = Join-Path $env:RUNNER_TEMP $name
+            curl.exe -fsSL --retry 3 --max-time 180 $url -o $previous
+            if ($LASTEXITCODE -or (Get-FileHash $previous).Hash -ne $asset.digest.Substring(7)) { throw 'Invalid base package' }
+            $argsList += @('--previous', $previous)
+          }
+          python -X utf8 Packaging/package.py @argsList
           if ($LASTEXITCODE) { throw 'Packaging failed' }
           .\Packaging\verify.ps1 -Tag $env:RELEASE_TAG
+        env:
+          GH_TOKEN: ${{ github.token }}
       - name: Verify draft assets and publish
         if: env.RELEASE_TAG != ''
         env:

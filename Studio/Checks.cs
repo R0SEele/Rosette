@@ -103,6 +103,7 @@ public partial class Shell {
         try{ParseRelease(release);throw new Exception("missing digest accepted");}catch(InvalidDataException){}
         release["assets"][0]["digest"]="sha256:"+new string('a',64);
         Expect(ParseRelease(release).Size==101,"release not detected");
+        await CheckTransfer(release,nextTag);
         release["assets"][0]["browser_download_url"]=assetUrl.Replace("R0SEele","other");
         try{ParseRelease(release);throw new Exception("unexpected source accepted");}catch(InvalidDataException){}
         var migrated=Path.Combine(test,"migrated");

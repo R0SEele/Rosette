@@ -100,6 +100,7 @@ Section "Uninstall"
         Delete "$LOCALAPPDATA\Rosette\data\companions.json"
         Delete "$LOCALAPPDATA\Rosette\data\welcome.done"
         Delete "$LOCALAPPDATA\Rosette\data\update.enabled"
+        Delete "$LOCALAPPDATA\Rosette\data\update.background"
         RMDir "$LOCALAPPDATA\Rosette\data"
         RMDir "$LOCALAPPDATA\Rosette"
         retain:

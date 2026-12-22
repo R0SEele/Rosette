@@ -90,6 +90,7 @@ public partial class Shell:Window{
                 if(test!=null)await Test();
                 else{
                     LoadCompanions();ticker.Start();
+                    ReadUpdateResult();
                     if(!File.Exists(WelcomeMarker))Welcome();
                     else ScheduleChecks();
                 }
@@ -129,8 +130,11 @@ public partial class Shell:Window{
             }
         }catch(Exception){}finally{closing=false;}
         exiting=true;ticker.Stop();updateTimer.Stop();strip?.Close();pet?.Close();stop.Cancel();
+        await transferTask;
         if(planning!=null)await planning;
         await Task.Run(()=>engine?.Dispose());
+        try{await Task.Run(StartInstaller);}
+        catch(Exception ex){MessageBox.Show(this,"未能启动更新，原程序已保留。\n"+ex.Message,"Rosette");}
         _=Dispatcher.BeginInvoke(Close);
     }
     async Task Poll(){
@@ -219,7 +223,7 @@ public partial class Shell:Window{
                 }),"Transparent",null,7).Hint(p.S("title")),Btn("",()=>TrashDialog(projects.First(t=>t.S("id")==key)),"trash-2","bare").Hint("删除项目")));
             }
         }
-        if(offered!=null)Footer.Put(Btn("新版 "+offered.ToString(3),()=>Run(()=>CheckUpdates(true)),"download","rose").Gap(0,6));
+        if(offered!=null)Footer.Put(UpdateLink().Gap(0,6));
         var status=Tap(Row(Icon("square-terminal",19).Gap(0,0,11),
            V(Txt("本机 Codex",13,Ink,true),Txt(meta.S("cli")==""?"未检测到 CLI":test==null?"●  已检测到 CLI":"●  离线测试",11,meta.S("cli")==""?Wine:Green).Gap(0,3)),
            Icon("settings-2",16,Muted)),Settings,"Transparent",null,10);
@@ -326,18 +330,19 @@ public partial class Shell:Window{
         var theme=Select([("light","浅色"),("dark","深色")],dark?"dark":"light");
         var models=ModelFields(settings:true);
         var auto=Check("自动检查新版本",File.Exists(AutoMarker));
+        var background=BackgroundOption(auto);
         updateInfo=Desc(updateStatus);
         Dialog("显示与运行设置",V(models.Widget.Gap(0,6),Rule().Gap(0,16),Label("外观模式"),theme,Label("界面缩放"),sizes,Desc("100% 使用系统原生比例。小窗口会自动调整布局。"),Label("中文字体"),face,
             CompanionOptions(),Rule().Gap(0,14),H(Mark(36),V(Txt("Rosette  ·  墨玫",16,Ink,true),Desc("Windows 桌面版 "+VersionText+"    /    .NET 10    /    WPF")).Gap(12)).Gap(0,20),
-            auto.Gap(0,14),updateInfo,
-            Wrap(Btn("启动向导",Welcome,"compass").Gap(0,10,8),Btn("检查更新",()=>Run(()=>CheckUpdates(true)),"refresh-cw").Gap(0,10,8),Btn("版本历史",Releases,"arrow-up-right").Gap(0,10)),
+            auto.Gap(0,14),background.Gap(0,9),updateInfo,
+            Wrap(Btn("启动向导",Welcome,"compass").Gap(0,10,8),Btn(download!=null||ready!=null||paused?"查看更新":"检查更新",OpenUpdate,"refresh-cw").Gap(0,10,8),Btn("版本历史",Releases,"arrow-up-right").Gap(0,10)),
             Label("执行环境"),Desc(meta.S("cli")+"\n最多并行 3 个任务，每项最长 20 分钟。工程工具仅在你确认后运行。")),
             "保存",()=>{
                 if(!models.Valid())return;
                 Run(async()=>{
                     if(meta.S("codex_model")!=models.Main.Value||meta.S("effort")!=models.Main.Effort)
                         meta=await engine.Call("default_model",new{codex_model=models.Main.Value,effort=models.Main.Effort});
-                    EnableChecks(auto.IsChecked==true);
+                    EnableChecks(auto.IsChecked==true,background.IsChecked==true);
                     SaveCompanions(companions with{Strip=showStrip.IsChecked==true,Pet=showPet.IsChecked==true});
                     SaveDisplay(theme.Key()=="dark",int.Parse(sizes.Key())/100.0,face.Key()=="yahei");
                 });

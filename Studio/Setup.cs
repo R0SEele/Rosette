@@ -59,8 +59,17 @@ public partial class Shell {
         if(!proceed){Close();return false;}
         return true;
     }
+    CheckBox BackgroundOption(CheckBox auto){
+        var box=Check("后台下载，正常退出后自动安装",CanApply&&File.Exists(BackgroundMarker));
+        box.IsEnabled=CanApply&&auto.IsChecked==true;
+        auto.Checked+=(_,_)=>box.IsEnabled=CanApply;
+        auto.Unchecked+=(_,_)=>{box.IsChecked=false;box.IsEnabled=false;};
+        if(!CanApply)box.ToolTip="请在安装版或完整解压的新版便携包中使用。";
+        return box;
+    }
     void Welcome(){
         var auto=Check("自动检查 GitHub 发布的新版本",File.Exists(AutoMarker));
+        var background=BackgroundOption(auto);
         var path=RootPicker(meta.S("root"));
         var cli=Txt(meta.S("cli")==""?"未检测到 Codex CLI":meta.S("cli"),14,meta.S("cli")==""?Wine:Green,true);
         var guide=V(H(Mark(44),V(Txt("准备好你的工程环境",19,Ink,true),Desc("Rosette  "+VersionText+"   ·   Windows x64")).Gap(14)),
@@ -69,14 +78,14 @@ public partial class Shell {
                 cli.Foreground=C(meta.S("cli")==""?Wine:Green);Sidebar();
             }),"refresh-cw")),Desc("请在本机安装并登录 Codex CLI。检测仅检查程序版本，实际规划和执行会使用你的账户额度。"),
             Label("默认产品工作区（可稍后设置）"),path.widget,Desc("每个产品使用独立文件夹。专业软件可在「软件支持」中扫描或手动添加。"),
-            Rule().Gap(0,15),auto.Gap(0,16),Desc("启动后及每 12 小时查询 Rosette 的公开正式版，下载前会征求确认。"),
+            Rule().Gap(0,15),auto.Gap(0,16),background.Gap(0,9),Desc("启动时及每 12 小时检查一次。仅开启检查时会先提醒，后台更新可暂停。"),
             Label("本机数据位置"),Mono(DataFolder));
         Dialog("启动向导",guide,"完成设置",()=>Run(async()=>{
             if(path.field.Text!=""&&path.field.Text!=meta.S("root")){
                 meta=await engine.Call("workspace",new{root=path.field.Text,modules=meta["modules"]});
                 draftRoot=meta.S("root");
             }
-            EnableChecks(auto.IsChecked==true);
+            EnableChecks(auto.IsChecked==true,background.IsChecked==true);
             File.WriteAllText(WelcomeMarker,VersionText);
             Dismiss();Render();Notice("设置已保存，可从左下角再次打开启动向导。");
         }),626);
