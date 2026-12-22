@@ -35,8 +35,6 @@ function Test-RosetteAssets($release) {
 
 $releases = @(Get-RosetteReleases)
 foreach ($item in $releases) {
-    # The first stable series supersedes the three pre-launch releases.
-    if ($Tag -ceq 'v1.0.0' -and $item.tag_name -cin @('v1.0','v1.1','v1.4.1','v1.4.2')) {continue}
     if (!$item.draft -and !$item.prerelease -and $item.tag_name -match '^v[0-9]+\.[0-9]+(\.[0-9]+)?$' -and
         [version]$item.tag_name.Substring(1) -ge [version]$version) {
         throw "Refusing to replace or downgrade $($item.tag_name)"
@@ -73,32 +71,3 @@ foreach ($path in $files) {
 }
 Write-Output $published.html_url
 Get-Content dist/SHA256SUMS.txt
-
-# One-time retirement of the pre-launch downloads. No tag or commit is deleted here.
-if ($Tag -ceq 'v1.0.0' -and $env:GITHUB_REF -ceq 'refs/tags/v1.0.0') {
-    $latest = gh api "repos/$repo/releases/latest" | ConvertFrom-Json
-    if ($LASTEXITCODE -or $latest.id -ne $published.id) {throw 'New release is not the latest'}
-    Test-RosetteAssets $latest
-    $previous = @{
-        'v1.1'   = '0bd6eae1fb4925855d7b3eec60b752b6510d4a28'
-        'v1.4.1' = '3adab15d450dae3878c8b12b166b570873867f1d'
-        'v1.4.2' = '56bd26ddc83d344c1ba32d8eefc8f4c36e93251f'
-    }
-    $old = @(Get-RosetteReleases | Where-Object { $_.tag_name -cin $previous.Keys })
-    foreach ($release in $old) {
-        $name = $release.tag_name
-        $ref = gh api "repos/$repo/git/ref/tags/$name" | ConvertFrom-Json
-        if ($LASTEXITCODE -or $ref.object.sha -cne $previous[$name] -or $release.draft -or $release.prerelease -or
-            $release.html_url -cne "https://github.com/$repo/releases/tag/$name" -or $release.id -eq $latest.id) {
-            throw "Unexpected old release $name"
-        }
-    }
-    foreach ($release in $old) {
-        gh api --method DELETE "repos/$repo/releases/$($release.id)"
-        if ($LASTEXITCODE) {throw "Cannot retire $($release.tag_name)"}
-        Write-Output "Retired $($release.tag_name)"
-    }
-    $remaining = @(Get-RosetteReleases)
-    if (@($remaining | Where-Object { $_.tag_name -cin $previous.Keys }).Count -or
-        !($remaining | Where-Object id -EQ $published.id)) {throw 'Retirement verification failed'}
-}
