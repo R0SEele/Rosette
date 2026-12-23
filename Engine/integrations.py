@@ -12,16 +12,16 @@ def add(key,name,role,platforms,ext,paths,note=""):
     catalog[key]=dict(id=key,name=name,roles=role.split(),platforms=platforms.split(),ext=ext.split(),paths=paths.split("|"),note=note)
 
 add("lc","嘉立创 EDA 专业版","hardware","","eprj3 eprj2 eprj epro2 epro esch2 epcb2 esch epcb json","lceda-pro/lceda-pro.exe|easyeda-pro/easyeda-pro.exe","生成专业版 EPRJ3 信号草图，调用本机客户端校验图页。支持工程索引、图页源码和归档目录预览。")
-add("kicad","KiCad","hardware","","kicad_pro kicad_pcb kicad_sch","KiCad/*/bin/kicad.exe")
+add("kicad","KiCad","hardware","","kicad_pro kicad_pcb kicad_sch","KiCad/*/bin/kicad.exe|KiCad/bin/kicad.exe")
 add("ad","Altium Designer","hardware","","prjpcb schdoc pcbdoc","Altium/*/X2.exe")
-add("multi","NI Multisim","hardware simulation","","ms14 ms13 ms12 cir","National Instruments/Circuit Design Suite */multisim.exe")
+add("multi","NI Multisim","hardware simulation","","ms14 ms13 ms12 cir","National Instruments/Circuit Design Suite */multisim.exe","本机自动化组件可用时，从 .cir 生成可编辑的 .ms14，回读元件和引脚，执行工作点、直流扫描或瞬态仿真。支持 R、L、C 和独立电源。")
 add("proteus","Proteus","simulation hardware firmware","","pdsprj dsn","Proteus */BIN/PDS.exe")
 add("ult","NI Ultiboard","hardware","","ewprj ewpcb","National Instruments/Circuit Design Suite */ultiboard.exe")
-add("spice","LTspice","simulation hardware","","asc cir net","ADI/LTspice/LTspice.exe|LTC/LTspiceXVII/XVIIx64.exe")
+add("spice","LTspice","simulation hardware","","asc cir net","ADI/LTspice/LTspice.exe|ADI/LTspice*/LTspice.exe|LTC/LTspiceXVII/XVIIx64.exe")
 add("sw","SOLIDWORKS","mechanical","","sldprt sldasm slddrw step stp dxf","SOLIDWORKS Corp/SOLIDWORKS/SLDWORKS.exe","生成四孔安装板 SLDPRT 并重开校验，或生成 DXF 板框。可打开零件、装配体和工程图。")
-add("edraw","eDrawings","mechanical","","sldprt sldasm slddrw eprt easm edrw","SOLIDWORKS Corp/eDrawings/EModelViewer.exe")
+add("edraw","eDrawings","mechanical","","sldprt sldasm slddrw eprt easm edrw stl","SOLIDWORKS Corp/eDrawings/EModelViewer.exe")
 add("acad","AutoCAD","mechanical","","dwg dxf","Autodesk/AutoCAD */acad.exe")
-add("fc","FreeCAD","mechanical","","fcstd step stp dxf","FreeCAD*/bin/freecad.exe")
+add("fc","FreeCAD","mechanical","","fcstd step stp dxf","FreeCAD*/bin/freecad.exe|FreeCAD */bin/FreeCAD.exe")
 add("bambu","Bambu Studio","mechanical","","3mf stl obj","Bambu Studio/bambu-studio.exe","打开模型，打印由操作员确认。")
 add("mx","STM32CubeMX","firmware","stm32","ioc","STM32CubeMX/STM32CubeMX.exe|STMicroelectronics/STM32Cube/STM32CubeMX/STM32CubeMX.exe","读取 IOC 配置，按本机芯片库生成新的 MDK 基线工程。")
 add("keil","Keil µVision 5","firmware","stm32 ra gd32 nrf imxrt","uvprojx uvproj","Keil_v5/UV4/UV4.exe|Keil/UV4/UV4.exe","读取目标和芯片，显式构建与日志回读。禁止自动下载到设备。")
@@ -32,20 +32,20 @@ add("arm","Arm Compiler 6","firmware","stm32 ra gd32 nrf imxrt","","Keil_v5/ARM/
 add("node","Node.js","software frontend backend qa","","","nodejs/node.exe","派工时可要求检查 JavaScript 语法。不会运行脚本或安装依赖。")
 add("ard","Arduino IDE","firmware","arduino esp rp","ino","Arduino IDE/Arduino IDE.exe")
 add("vscode","Visual Studio Code","software frontend backend firmware robot fpga qa","","code-workspace py c h cpp txt md json v sv vhd ts js html css rs","Microsoft VS Code/Code.exe","打开产品目录或源码。扩展由本机环境提供。")
-add("mat","MATLAB / Simulink","simulation robot","","m mlx slx mdl","Matlab*/bin/matlab.exe|MATLAB/*/bin/matlab.exe","仅启动应用。模型和脚本由你在软件内打开。")
+add("mat","MATLAB / Simulink","simulation robot","","m mlx slx mdl","Matlab*/bin/matlab.exe|MATLAB/*/bin/matlab.exe","可运行 MATLAB 代码分析器。脚本与模型需要在软件内手动运行。")
 add("py","PyCharm","software robot backend qa","","py ipynb","PyCharm*/bin/pycharm64.exe")
-add("viv","AMD Vivado","fpga","amd7 ultrascale zynq","xpr","Xilinx/Vivado/*/bin/vivado.bat","仅通过已安装的 Vivado 启动器打开软件。")
+add("viv","AMD Vivado","fpga","amd7 ultrascale zynq","xpr","Xilinx/Vivado/*/bin/vivado.bat|AMD/Vivado/*/bin/vivado.bat|Vivado*/Vivado/*/bin/vivado.bat","可启动 Vivado。在派工时可选择 XSim 行为仿真。独立单时钟设计可按 .vivado.json 构建 .bit，并核对时序与布线。")
 add("gowin","GOWIN FPGA Designer · 高云","fpga","gowin","gprj cst sdc v sv vhd","Gowin/Gowin*/IDE/bin/gw_ide.exe|Gowin*/IDE/bin/gw_ide.exe|Gowin/*/IDE/bin/gw_ide.exe|Gowin/IDE/bin/gw_ide.exe","可打开工程。派工时可启用受限工程自动构建，使用同目录的 gw_sh.exe，不下载到开发板。")
 add("td","安路 TD","fpga","anlogic","al","TD*/bin/td.exe")
-add("quartus","Intel Quartus","fpga","cyclone arria","qpf qsf","intelFPGA*/*/quartus/bin64/quartus.exe")
-add("imager","Raspberry Pi Imager","robot firmware","rpi","","Raspberry Pi Ltd/Imager/rpi-imager.exe","仅启动软件，不自动写卡。")
+add("quartus","Intel Quartus","fpga","cyclone arria","qpf qsf","intelFPGA*/*/quartus/bin64/quartus.exe|altera*/*/quartus/bin64/quartus.exe")
+add("imager","Raspberry Pi Imager","robot firmware","rpi","","Raspberry Pi Ltd/Imager/rpi-imager.exe","可用发布方的 SHA-256 核对工作区镜像。写卡由你在软件内手动确认。")
 add("ssh","Windows OpenSSH","robot firmware software","rk rpi jetson imx allwinner x86 soc_custom","","Windows/System32/OpenSSH/ssh.exe","在设备面板验证已登记的主控，或打开交互终端。")
 
-add("esim","ESim","simulation hardware","","","ESim/ESim.exe","仅启动软件，工程在应用内打开。")
-add("moba","MobaXterm","robot firmware software","","","MobaXterm/MobaXterm.exe|MobaXterm/MobaXterm/MobaXterm.exe|Mobatek/MobaXterm/MobaXterm.exe","仅启动客户端，连接由用户在客户端中选择。")
+add("esim","ESim 工控学习平台","simulation hardware","","","ESim/ESim.exe","仅启动软件，工程在应用内打开。")
+add("moba","MobaXterm","robot firmware software","","","MobaXterm/MobaXterm.exe|MobaXterm/MobaXterm/MobaXterm.exe|Mobatek/MobaXterm/MobaXterm.exe","可在设备连接页选择已登记的主控，用 MobaXterm 打开 SSH 终端。首次连接请核对主机指纹。")
 
 ALIASES={
-    "lc":["立创EDA","嘉立创EDA","立创EDA专业版","LCEDA Pro","EasyEDA Pro","嘉立创EDA(专业版)"],
+    "esim":["ESim"],"lc":["立创EDA","嘉立创EDA","立创EDA专业版","LCEDA Pro","EasyEDA Pro","嘉立创EDA(专业版)"],
     "mx":["CubeMX","STM32 Cube MX"],"keil":["Keil","Keil5","Keil MDK","MDK5","uVision5","Keil uVision5","Keil MDK5"],
     "cubeide":["CubeIDE"],"ren":["e2studio","e² studio","瑞萨e2studio","FSP"],"vscode":["VS Code"],
     "mat":["MATLAB","Simulink"],"viv":["Vivado","Xilinx Vivado"],"td":["TD","Anlogic TD"],
@@ -205,9 +205,25 @@ def newdir(base,name):
 
 def manifest(p):
     import design, quality
-    report=dict(project=p["title"],platform=p.get("platform"),secondary=p.get("secondary",[]),board=p.get("board"),goal=p["goal"],contract=p["contract"],acceptance=p["acceptance"],review=p["nodes"][-1]["result"],modules=[dict(task=n.get("id",f"T{i}"),title=n.get("title",""),role=n["role"],files=n["paths"],depends=[k for k in n.get("depends",[]) if k!="plan"]) for i,n in enumerate(p["nodes"]) if n["paths"]])
+    report=dict(project=p["title"],platform=p.get("platform"),secondary=p.get("secondary",[]),board=p.get("board"),goal=p["goal"],contract=p["contract"],acceptance=p["acceptance"],review=p["nodes"][-1]["result"],modules=[dict(task=n.get("id",f"T{i}"),title=n.get("title",""),role=n["role"],files=n["paths"],module=n.get("module",""),stage=n.get("stage",""),subsystem=n.get("subsystem",""),depends=[k for k in n.get("depends",[]) if k!="plan"]) for i,n in enumerate(p["nodes"]) if n["paths"]])
     report["review"]={k:v for k,v in report["review"].items() if k!="documentation"}
     report["modules_config"]=domains.describe(p)
+    report["engineering_modules"]=p.get("modules",[])
+    report["delivery_strict"]=bool(p.get("delivery_strict"))
+    report["cases"]=p.get("cases",[])
+    report["revision"]=quality.fingerprint(p)
+    report["toolchain"]=p.get("toolchain",{})
+    report["inputs"]={name:__import__("hashlib").sha256(body.encode()).hexdigest() for name,body in quality.files_of(p).items()}
+    for group in ("observations","vendor_outputs"):
+        report[group]={name:dict(row,items=[{k:v for k,v in i.items() if k!="path"} for i in row["items"]])
+                       for name,row in p.get(group,{}).items() if row.get("revision")==report["revision"]}
+    report["results"]={k:p["validation"][k] for k in ("runtime","interfaces","sweeps","assemblies","reproduction","implementations","fabrication") if k in p.get("validation",{})}
+    report["requirements"]=p.get("requirements",[])
+    report["requirements_strict"]=bool(p.get("requirements_strict",False))
+    report["interfaces"]=p.get("interfaces",[])
+    if p.get("intake"):
+        report["intake"]=p["intake"]
+        report["diagnostics"]=__import__("project_ops").diagnostics(p)
     report["decisions"]=p.get("decisions",[])
     report["template"]=p.get("template",{}).get("name","")
     report["documents"]=[dict(path=design.DOCUMENTS[k]["path"],template=v["name"]) for k,v in design.selected(p).items()]
@@ -215,6 +231,7 @@ def manifest(p):
     report["removed_scope"]=p.get("removed_scope",[])
     report["target"]=quality.target(p)
     report["quality"]=quality.inspect(p)
+    report["environment"]=p.get("validation",{}).get("environment",{})
     report["validation"]=p.get("validation",{}).get("checks",[])
     if p.get("required_checks"):
         report["required_checks"]=p["required_checks"]
@@ -225,8 +242,13 @@ def manifest(p):
                                 reads=n["receipt"]["reads"],files=n["receipt"]["files"],
                                 bindings=n["receipt"].get("bindings",[])) for n in p["nodes"] if n.get("receipt")]
     report["repair_rounds"]=p.get("repair",{}).get("round",0)
+    if p.get("builds"):
+        report["builds"]={k:dict(source=v["source"],revision=v["revision"],tool=v["tool"],tool_version=v.get("tool_version",""),
+                                  files={Path(i["path"]).name:i["digest"] for i in v["items"]}) for k,v in quality.module_builds(p).items()}
     if p.get("build"):
-        report["build"]=dict(source=p["build"]["source"],files={Path(i["path"]).name:i["digest"] for i in p["build"]["items"]})
+        report["build"]=dict(source=p["build"]["source"],revision=p["build"].get("revision"),
+                              tool=p["build"].get("tool",""),tool_version=p["build"].get("tool_version",""),
+                              files={Path(i["path"]).name:i["digest"] for i in p["build"]["items"]})
     return report
 
 def publish(p):
@@ -261,7 +283,7 @@ def read_file(file):
         require(file.stat().st_size<100_000_000,"文件太大，请使用原软件查看")
         with zipfile.ZipFile(file) as z:
             return info+f"归档目录，共 {len(z.filelist)} 项。未解压。\n"+"\n".join(z.namelist()[:180])[:9000]
-    if ext not in "json eprj3 esch2 epcb2 esch epcb ioc uvprojx uvproj cproject project xml v sv vhd md txt h c py cpp hpp dxf csv cir kicad_sch kicad_pcb kicad_pro xpr gprj cst sdc vh svh vhdl ino m rs js css html ts qsf qpf".split():
+    if ext not in "json eprj3 esch2 epcb2 esch epcb ioc uvprojx uvproj cproject project xml ewp obj sdf al net v sv vhd md txt h c py cpp hpp dxf csv cir kicad_sch kicad_pcb kicad_pro xpr gprj cst sdc vh svh vhdl ino m rs js css html ts qsf qpf".split():
         return info+"二进制或专有格式。请使用对应软件查看。"
     with file.open("rb") as stream: raw=stream.read(2_000_001)
     if b"\x00" in raw[:4096] and not raw.startswith((b"\xff\xfe",b"\xfe\xff")):return info+"二进制格式，请在原软件内打开。"
@@ -342,7 +364,7 @@ def build_keil(exe,project,root):
     passed=code in (0,1) and bool(re.search(r"\b0 Error\(s\)",result)) and "Target not created" not in result
     return ("构建成功" if passed else "未确认构建成功")+f" · 返回码 {code}\n{log}\n"+result[-2500:]
 
-def cube(exe,root,part,name,keil=None):
+def cube(exe,root,part,name,keil=None,*,token=None,return_project=False,configuration=None):
     require(exe and Path(exe).is_file(),"请先绑定 STM32CubeMX")
     require(re.fullmatch(r"STM32[A-Za-z0-9]+",part) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,31}",name),"请填写完整 MCU 型号与英文工程名")
     db=Path(exe).parent/"db/mcu/families.xml"
@@ -351,21 +373,28 @@ def cube(exe,root,part,name,keil=None):
     require(candidates,"本机芯片库没有该 RefName。示例 STM32F103C8Tx，请核对封装和后缀")
     dest=newdir(root,"ToolRuns/CubeMX")
     require(all(ch not in dest.as_posix() for ch in '"\r\n'),"工程路径无效")
+    commands=(configuration or {}).get("_commands",[])
+    require(all(re.fullmatch(r"set (?:mode|pin|ip parameters) [A-Za-z0-9_]+ [A-Za-z0-9_]+(?: [0-9]+)?",s) for s in commands),"CubeMX 指令不受支持")
     script=dest/"project.txt"
-    script.write_text('\n'.join(["load "+candidates[0],"waitclock 5",'set mode SYS "Serial Wire"',"project name "+name,'project toolchain "MDK-ARM V5"','project path "'+dest.as_posix()+'"',"SetStructure Basic",'SetCopyLibrary "copy all"',"project generate","exit",""]),encoding="utf-8")
+    script.write_text('\n'.join(["load "+candidates[0],"waitclock 5",'set mode SYS "Serial Wire"',*commands,"project name "+name,'project toolchain "MDK-ARM V5"','project path "'+dest.as_posix()+'"',"SetStructure Basic",'SetCopyLibrary "copy all"',"project generate","exit",""]),encoding="utf-8")
     log=dest/"cubemx.log"
     with log.open("wb") as output:
         proc=subprocess.Popen([exe,"-q",str(script)],cwd=dest,stdout=output,stderr=subprocess.STDOUT,creationflags=HIDDEN)
+        import runner
         end=time.monotonic()+300
-        while time.monotonic()<end:
-            time.sleep(1)
-            tail=log.read_bytes()[-1800:]
-            if b"Bye bye" in tail:break
-        else:raise ValueError("等待 CubeMX 超时，后台程序可能仍在运行，请查看 "+str(log))
-        proc.wait(timeout=15)
+        try:
+            # The Windows launcher exits before the Java generator.
+            while b"Bye bye" not in log.read_bytes()[-1800:]:
+                require(proc.poll() in (None,0),"CubeMX 启动失败，请查看 "+str(log))
+                require(time.monotonic()<end,"等待 CubeMX 超时，请查看 "+str(log))
+                if token is None:time.sleep(.5)
+                else:require(not token.wait(.5),"已停止")
+            require(proc.wait(timeout=15)==0,"CubeMX 返回错误，请查看 "+str(log))
+        finally:runner.stop_process(proc)
     project=dest/name/"MDK-ARM"/(name+".uvprojx")
     require(project.is_file() and (dest/name/(name+".ioc")).exists() and any((dest/name/src/"main.c").exists() for src in ("Src","Core/Src")),"未生成完整工程，请检查固件包与日志 "+str(log))
     fix_generated_project(project)
+    if return_project:return project
     return "已生成 MCU 基线工程（未配置板级外设）\n"+str(project)+("\n"+build_keil(keil,project,root) if keil else "")
 
 def make_dxf(root,w,h,d,s):

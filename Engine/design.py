@@ -74,7 +74,7 @@ def answer(p,data):
     for i,q in enumerate(p["questions"]):
         files=attachments.get(str(i),[])
         require(isinstance(files,list) and len(files)<=3 and len(images)+len(files)<=6,"每题最多 3 张，每轮最多 6 张图片")
-        reply=dict(q,answer=text(a[str(i)],600,bool(files)))
+        reply=dict(q,answer=text(a[str(i)],2000,bool(files)))
         if files:
             reply["images"]=[]
             for encoded in files:
@@ -100,7 +100,8 @@ def lesson_sources(jobs,p,role):
         previous=domains.modules_for(other)
         kinds={k for k,t in domains.TYPES.items() if owner in t["roles"]}
         return any((not kinds or a["kind"] in kinds) and a["family"]==b["family"] and a["family"]!="other" and
-                   a.get("route","")==b.get("route","") for a in current for b in previous)
+                   a.get("route","")==b.get("route","") and a.get("model","").casefold()==b.get("model","").casefold()
+                   and a.get("tool","").casefold()==b.get("tool","").casefold() and p.get("client","")==other.get("client","") for a in current for b in previous)
     rules=[]
     for other in jobs:
         for entry in other.get("incidents",[]):
@@ -285,7 +286,7 @@ def render(p,kind,layout,fields):
         state=quality.inspect(p)
         detail="、".join(state["missing"])
         result="> "+("草稿 · " if not state["can_accept"] else "")+state["target"]+" · "+state["summary"]+(" · 待补 "+detail if detail else "")+" · 未验证实机\n\n"+result
-    elif p.get("required_checks") and not quality.inspect(p)["can_accept"]:
+    elif (p.get("required_checks") or p.get("requirements") or p.get("delivery_strict")) and not quality.inspect(p)["can_accept"]:
         result="> 草稿 · 本轮交付检查尚未全部通过。\n\n"+result
     return result.rstrip()+"\n"
 

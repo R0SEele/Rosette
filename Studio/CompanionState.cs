@@ -7,7 +7,7 @@ public partial class Shell {
         public bool Running=>Step>=0 && Key is ("planning" or "working" or "assigning" or "optimizing" or "repairing"
             or "rechecking" or "checking" or "coordinating" or "simulating" or "building");
         public bool Attention=>Key is "clarifying" or "approval" or "ready" or "input" or "build" or "limit" or "tool"
-            or "failed" or "changes" or "blocked" or "done";
+            or "failed" or "changes" or "blocked" or "done" or "evidence" or "budget";
         public int Pose=>Running||Key=="stopping"?1:Key=="done"?3:Key is "failed" or "changes" or "blocked" or "limit"?4:Attention?2:0;
         public string Color=>Pose switch{3=>Green,4=>"Danger",0=>Muted,_=>Wine};
         public string Ratio=>Percent<0?"—":Percent+"%";
@@ -67,6 +67,8 @@ public partial class Shell {
             "done"=>("查看文件","已验收，交付文件可以查看了。"),
             "build"=>("核对构建","需要核对本轮构建结果。"),
             "input"=>("补充资料","工程师需要你补充资料。"),
+            "evidence"=>("查看缺项",Brief(data["hold"].S("message"),48)),
+            "budget"=>("查看用量",data["validation"].B("local_only")?"已记录本机复验，在线终审等待额度。":"已保留工作进度，额度用完后停止派工。"),
             "tool"=>("配置工具","请检查工程工具的安装和路径。"),
             "limit"=>("查看问题","本轮自动修复已暂停，请查看检查结果。"),
             "changes" or "blocked"=>("查看问题","交付检查未通过，请查看待处理项。"),

@@ -33,8 +33,8 @@ public partial class Shell {
         Dialog("绑定开发板",V(Mono(usb.S("model")+"    "+usb.S("port")),Label("名称"),name,Label("系列或用途"),family,Desc("绑定当前接口。在线状态仅表示系统能识别接口。").Gap(0,13)),
             "绑定接口",()=>Run(()=>DevicesUpdate(true,new{root=workspace,kind="usb",add=true,key=usb.S("key"),name=name.Text,platform=family.Key()})),520);
     }
-    void SSH(JsonNode d,bool terminal=false,bool health=false)=>Run(async()=>{
-        var r=await engine.Call("devices",new{root=workspace,connect=d.S("id"),terminal,health});
+    void SSH(JsonNode d,bool terminal=false,bool health=false,bool moba=false)=>Run(async()=>{
+        var r=await engine.Call("devices",new{root=workspace,connect=d.S("id"),terminal,health,moba});
         await DevicesUpdate(false);Info(d.S("name"),r.S("message"));
     });
     bool showAll;
@@ -50,6 +50,7 @@ public partial class Shell {
             var ssh=d.S("kind")=="ssh";
             var actions=Wrap();
             if(ssh)actions.Put(Btn("验证登录",()=>SSH(d),"shield-check").Gap(0,0,6),Btn("系统状态",()=>SSH(d,false,true),"activity").Gap(0,0,6),Btn("打开终端",()=>SSH(d,true),"square-terminal"));
+            if(ssh&&meta["tools"]["moba"].S("path")!="")actions.Put(Btn("MobaXterm",()=>SSH(d,true,false,true),"arrow-up-right").Gap(6));
             var remove=Btn("解绑",()=>Ask("解除绑定？","移除「"+d.S("name")+"」的登记信息，设备本身不会被修改。","解除绑定",()=>Run(()=>DevicesUpdate(true,new{root=workspace,remove=d.S("id")})),true),"x","bare");
             p.Put(Box(V(Row(Ui.Icon(ssh?"server":"cable",19,Wine).Gap(0,0,10),Txt(d.S("name"),15,Ink,true),
                 H(Ui.Tag(DeviceStatus(d.S("state")),Connected(d)),remove)),Desc(ssh?d.S("user")+"@"+d.S("host")+"  ·  "+d.S("port")+"\n"+d.S("summary"):Join([Family(d.S("platform")),d.S("label"),d.S("port")])),actions),Card,13,10,Line).Gap(0,11));

@@ -57,9 +57,12 @@ def normalize(data):
         model=text(row.get("model",""),120,True)
         unit=dict(kind=kind,family=family,model=model)
         require(not any(all(m[k]==v for k,v in unit.items()) for m in modules),"有重复模块，请填写不同型号或名称")
-        for key in ("route","tool"):
+        for key in ("route","tool","target"):
             value=text(row.get(key,""),100,True)
             if value:unit[key]=value
+        if "target" in unit:
+            import delivery
+            delivery.validate_target(unit,unit["target"])
         modules.append(unit)
     if len(modules)>1 and any(m["kind"]=="general" for m in modules):
         require(data.get("modules") is None,"请先为通用工程选择具体类型，再添加其他模块")

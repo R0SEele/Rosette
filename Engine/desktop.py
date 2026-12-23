@@ -3,16 +3,28 @@ import base64,json,os,uuid,sys,re,threading,subprocess,traceback,time
 from urllib.parse import urlsplit,parse_qs
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from engine import Engine,log
+from engine import Engine,log,budget_exhausted,add_usage
 from team import ROLES,WORKERS,text,require
 import runner,devices,integrations as it,skillhub,copy
-import domains, design, quality, verification, repair
+import domains, design, delivery, quality, verification, repair, multisim, tool_profiles as profiles, workbench
 
 def snapshot(tools,platform,secondary=None,modules=None):
     def match(t):
         if modules:return any(domains.fits(t,m["family"]) for m in modules)
         return any(it.usable(t,k) for k in [platform,*(secondary or [])])
-    return {r:[dict(name=t["name"],ext=t["ext"],scope=t["note"] or "用户可手动打开软件和文件") for t in tools.values() if t["path"] and r in t["roles"] and match(t)] for r in WORKERS}
+    endpoints={**verification.local_tools(tools),**profiles.endpoints(tools)}
+    def info(t):
+        key=t["id"]
+        scope=t["note"] or "用户可手动打开软件和文件"
+        if key in profiles.RECIPES:
+            scope=profiles.instruction(key)
+            if endpoints.get(key)=="internal":scope="工作台内置文件处理，不调用原厂软件。"+scope
+            elif key not in endpoints:scope="缺少执行组件。"+scope
+        for alias,parent in profiles.EXTRA.items():
+            if parent==key:scope+=" "+profiles.instruction(alias)
+        return dict(name=t["name"],ext=t["ext"],scope=scope)
+    return {r:[info(t) for t in tools.values() if (t["path"] or endpoints.get(t["id"])=="internal")
+               and r in t["roles"] and match(t)] for r in WORKERS}
 
 class Desktop:
     def __init__(self,base=it.ROOT.parent/"data",*,managed=False,demo=False):
@@ -31,12 +43,16 @@ class Desktop:
         self.monitor=devices.Monitor()
         self.cli=runner.version()
         self.scan_issues=[]
-        self.tools=it.discover(self.config["custom"],self.config.get("scan_roots",[]),self.scan_issues)
-        if demo:self.cli="离线验证"
-        else:self.engine.tool_provider=lambda:verification.local_tools(self.tools)
+        self.tools=self.discover()
+        if demo:
+            self.cli="离线验证"
+            self.engine.tool_provider=lambda:{k:"internal" for k,r in profiles.RECIPES.items() if not r["helper"]}
+        else:self.engine.tool_provider=self.endpoints
         self.pending=0
+        self.intake=None
         self.package=None
         self.consults={}
+        self.simulation=None
 
     def consult(self,op,d):
         key=d["id"]
@@ -51,6 +67,7 @@ class Desktop:
                 return {}
             require(not self.consults,"正在回答问题，请等待答复或先停止")
             require(external or d.get("rev")==source["rev"],"工程已变化，请刷新后再问")
+            require(external or not budget_exhausted(source),"已达项目预算，请先调整 Token 上限")
             question=text(d["question"],2000)
             role=d["role"]
             ctx=copy.deepcopy(source)
@@ -64,7 +81,7 @@ class Desktop:
             with self.engine.lock:
                 current=self.engine.jobs.get(key)
                 if current is not None:
-                    event.add_to(current)
+                    add_usage(current,unit,event)
                     self.engine.save(current)
         try:
             result=self.engine.execute(ctx,unit,report,token)
@@ -87,9 +104,22 @@ class Desktop:
     def templates(self):
         return {**design.BUILTINS,**self.config.get("templates",{})}
 
+    def discover(self):
+        tools=it.discover(self.config["custom"],self.config.get("scan_roots",[]),self.scan_issues)
+        for k,v in self.config.get("helpers",{}).items():
+            if k in tools and profiles.separate(k):tools[k]["helper_path"]=v
+        return tools
+
+    def endpoints(self):
+        tools=self.tools
+        return {**verification.local_tools(tools),**profiles.endpoints(tools)}
+
     def info(self):
         with self.mutex:
-            return dict(app="Rosette",roles=ROLES,workers=WORKERS,cli=self.cli,tools=self.tools,checks=verification.local_tools(self.tools),platforms=it.groups,scan_roots=self.config.get("scan_roots",[]),scan_issues=self.scan_issues,
+            endpoints=self.endpoints()
+            return dict(app="Rosette",targets=delivery.TARGETS,output_groups=delivery.SETS,
+                        target_options={k:delivery.options(dict(kind=v,family=k)) for k,v in domains.KINDS.items()},roles=ROLES,workers=WORKERS,cli=self.cli,tools=self.tools,checks={k:(" + ".join(v) if isinstance(v,tuple) else v) for k,v in endpoints.items()},profiles=profiles.describe(self.tools,endpoints),samples=self.config.get("samples",{}),platforms=it.groups,scan_roots=self.config.get("scan_roots",[]),scan_issues=self.scan_issues,
+                        multisim=multisim.status(self.tools.get("multi",{}).get("path") or ""),
                         codex_model=self.config.get("codex_model",""),effort=self.config.get("effort",""),
                         document_types=design.DOCUMENTS,document_presets=design.PRESETS,
                         routes=design.ROUTES,templates=self.templates(),fields=design.FIELDS,types=domains.TYPES,type_order=list(domains.TYPES),root=self.config["root"],platform=self.config["platform"],
@@ -105,9 +135,50 @@ class Desktop:
                 with self.engine.lock:
                     state["project"]["matched_rules"]=design.lesson_sources(self.engine.jobs.values(),state["project"],"lead")
                 state["project"]["quality"]=state.pop("quality")
+                state["project"]["environment"]=state.pop("environment")
                 state["project"]["stage"]=repair.stage(state["project"])
+                state["project"]["usage_summary"]=state.pop("usage_summary")
             return state
         if op=="info":return self.info()
+        if op=="simulation_status":
+            with self.mutex:
+                job=self.simulation
+                if not job or d.get("id")!=job["id"]:return {}
+                if d.get("cancel"):job["token"].set()
+                return dict(stage=job["stage"])
+        if op=="index":
+            import project_ops
+            info=project_ops.index(d["native"])
+            with self.mutex:self.intake=info
+            return project_ops.preview(info)
+        if op in ("index_file","intake"):
+            import project_ops
+            with self.mutex:
+                info=self.intake
+                require(info and d.get("digest")==info["digest"],"预览已变化，请重新选择工程")
+            if op=="index_file":return dict(body=info["bodies"][d["path"]])
+            require(d.get("confirmed") is True,"请先核对将交给工程师的文件")
+            root=it.workspace(d["workspace"])
+            goal=text(d["goal"],2000)
+            source=project_ops.intake(info,d["selected"],goal)
+            data=dict(title=info["title"]+" · 接手",goal=goal,workspace=str(root),platform="other",target="source",
+                      documents={},skill_auto=False,effort=self.config.get("effort",""),codex_model=self.config.get("codex_model",""))
+            domains.normalize(data)
+            key=self.engine.adopt(source,data)
+            with self.mutex:
+                if self.intake is info:self.intake=None
+            return dict(id=key)
+        if op in ("history","diff","milestone","restore_revision","merge_revision","patch","dependencies","add_task","criteria"):
+            import history
+            return history.request(self.engine,op,d)
+        if op=="preflight":
+            import environment
+            with self.engine.lock:
+                current=copy.deepcopy(self.engine.jobs[d["id"]])
+                require(d.get("rev")==current["rev"],"项目已变化")
+            if "required_checks" in d:current["required_checks"]=d["required_checks"]
+            if "run_tools" in d:current["run_tools"]=d["run_tools"] is True
+            return environment.preflight(current,self.endpoints(),probe=True,samples=self.config.get("samples",{}))
         if op=="inspect_zip":
             import zipfile
             try:p=quality.archive(d["native"])
@@ -123,7 +194,7 @@ class Desktop:
                 source=copy.deepcopy(self.package)
             data=dict(title=source["title"][:45]+" · 修复",goal=source["goal"],workspace=str(it.workspace(d["workspace"])),
                       platform=source.get("platform") or "other",secondary=source.get("secondary",[]),
-                      target=quality.target(source),codex_model=self.config.get("codex_model",""),effort=self.config.get("effort",""))
+                      **({"modules":source["modules"]} if source.get("modules") else {}),target=quality.target(source),codex_model=self.config.get("codex_model",""),effort=self.config.get("effort",""))
             modules=domains.normalize(data)
             data["materials"]="\n".join(str(q.get("question",""))+" "+str(q.get("answer","")) for q in source["decisions"] if isinstance(q,dict))[:15000]
             data["documents"]=design.freeze({k:k for k in design.PRESETS["基础交接"]},self.templates(),None)
@@ -208,6 +279,9 @@ class Desktop:
                     p=self.engine.jobs[d["id"]]
                     expected={"approve":("approval",),"resume":("paused","failed"),"revise":("ready","changes"),"repair":("ready","changes")}
                     require(p["status"] in expected[d["op"]] and d["rev"]==p["rev"],"项目已更新，请重新核对")
+                    if d["op"]=="approve":
+                        import probes
+                        probes.policy(p,d.get("required_checks") or {})
                     needed=d["op"]!="resume" or any(n["paths"] and n["state"]!="done" for n in p["nodes"])
                 if needed:
                     state=self.engine.prepare_skills(d["id"],d["rev"],None,None,False,True)
@@ -215,7 +289,7 @@ class Desktop:
                     d["rev"]=state["rev"]
             self.engine.action(d["id"],d["op"],d)
             return dict(ok=True)
-        if op=="canClose":return dict(running=bool(self.engine.active or self.consults),hardware=self.hardware.locked() or bool(self.engine.maintaining))
+        if op=="canClose":return dict(running=bool(self.engine.active or self.consults),hardware=self.hardware.locked() or self.simulation is not None or bool(self.engine.maintaining))
         if op=="export":
             path=Path(d["native"])
             require(path.suffix.lower()==".zip","目标文件须为 ZIP")
@@ -233,11 +307,23 @@ class Desktop:
                                 (entry in self.config.get("scan_roots",[]) or path.is_dir()),"请选择本机软件文件夹，不能扫描整块硬盘")
                         if path not in paths:paths.append(path)
                     self.config["scan_roots"]=list(map(str,paths))
-                if d.get("remove"): self.config["custom"].pop(d["remove"],None)
+                if d.get("remove"):
+                    self.config["custom"].pop(d["remove"],None)
+                    self.config.get("helpers",{}).pop(d["remove"],None)
+                    self.config.get("samples",{}).pop(d["remove"],None)
+                if "helper" in d:
+                    key=d["key"]
+                    require(profiles.separate(key),"不支持单独指定此组件")
+                    if d["helper"]:
+                        path=Path(d["helper"]).resolve()
+                        require(it.local_path(path) and path.name.lower() in profiles.RECIPES[key]["helper"].split("|") and path.is_file(),"需要 "+profiles.RECIPES[key]["helper"])
+                        self.config.setdefault("helpers",{})[key]=str(path)
+                    else:self.config.get("helpers",{}).pop(key,None)
+                    self.config.get("samples",{}).pop(key,None)
                 if d.get("native"):
                     path=Path(d["native"]).resolve()
-                    require(path.is_file() and path.suffix.lower()==".exe","请选择本机软件的 EXE 文件")
                     key=d.get("key") or "custom"+uuid.uuid4().hex[:10]
+                    require(path.is_file() and (path.suffix.lower()==".exe" or (key=="viv" and path.name.lower()=="vivado.bat")),"请选择本机软件的 EXE，Vivado 可指定 vivado.bat")
                     if key in it.catalog:
                         tool=dict(it.catalog[key])
                     else:
@@ -245,8 +331,11 @@ class Desktop:
                         tool=dict(name=text(d["name"],70),id=key,roles=[d["role"]],platforms=[d["platform"]] if d["platform"] else [],note="手动绑定。可启动程序或传入匹配的工程文件。",ext=re.findall(r"[a-z0-9_]+",d["ext"].lower())[:24])
                     tool["path"]=str(path)
                     self.config["custom"][key]=tool
+                    self.config.get("samples",{}).pop(key,None)
+                    self.config.get("helpers",{}).pop(key,None)
                 self.scan_issues=[]
-                self.tools=it.discover(self.config["custom"],self.config.get("scan_roots",[]),self.scan_issues)
+                self.tools=self.discover()
+                self.engine._env_cache=None
                 self.save()
                 with self.engine.lock:
                     for p in self.engine.jobs.values():
@@ -298,10 +387,16 @@ class Desktop:
                             shared.snapshot(updated)
                             p.update(shared=updated["shared"],share_seq=updated["share_seq"])
                         p.pop("undo_remove",None)
+                        p["permissions"]={}
+                        for field in ("vendor_outputs","observations","deployment"):p.pop(field,None)
                         p["skill_installed"]={}
                         p.pop("build",None)
                         p.pop("build_candidate",None)
                         p.pop("build_input",None)
+                        affected=set(p.get("required_checks",{})) & {"multi",*profiles.RECIPES}
+                        if affected and p.get("validation"):
+                            for key in affected:p["validation"].get("evidence",{}).pop(key,None)
+                            if p["status"]=="ready":p["hold"]=dict(kind="tool",message="工作区已切换，请在新目录重新运行工程检查。")
                     p["workspace"]=root
                     p.pop("delivery",None)
                     log(p,"","已指定产品工作区。旧文件保留在原目录。")
@@ -353,9 +448,80 @@ class Desktop:
             if d.get("connect"):
                 r=next((x for x in current if x["id"]==d["connect"] and x["kind"]=="ssh"),None)
                 require(r,"找不到当前工作区的设备")
+                if d.get("moba"):
+                    require(d["terminal"] is True,"请在设备页打开交互终端")
+                    record=devices.ssh_record(r)
+                    exe=Path(self.tools["moba"]["path"])
+                    require(exe.name.lower()=="mobaxterm.exe" and exe.is_file(),"请定位 MobaXterm.exe")
+                    command="ssh -o ForwardAgent=no -o ClearAllForwardings=yes -p {port} -l {user} {host}".format(**record)
+                    subprocess.Popen([str(exe),"-newtab",command],cwd=exe.parent,stdin=subprocess.DEVNULL)
+                    return dict(message="已请求 MobaXterm 打开会话。请核对主机指纹，登录状态以终端为准。")
                 return dict(message=devices.ssh(r,True) if d["terminal"] else self.monitor.verify(r,d.get("health",False)))
             return self.monitor.status(current,force=d.get("force",False))
         root=it.workspace(d.get("root","")) if d.get("root") else None
+        if op=="check_image":
+            import hashlib
+            require(root,"请设置工作区")
+            f=it.inside(root,d["native"])
+            require(f.is_file() and f.suffix.lower() in (".img",".xz",".zip",".iso") and f.stat().st_size>0,"请选择镜像文件")
+            digest=d["sha"].strip().lower()
+            require(re.fullmatch("[0-9a-f]{64}",digest),"需要发布方提供的完整 SHA-256")
+            with f.open("rb") as src:actual=hashlib.file_digest(src,"sha256").hexdigest()
+            return dict(ok=digest==actual,message=("镜像摘要一致" if digest==actual else "摘要不一致，请勿写卡")+" · "+actual)
+        if op in ("software_sample","software_file"):
+            key=d["key"]
+            recipe=profiles.RECIPES[key]
+            require(root and not self.demo,"请先选择产品工作区")
+            if op=="software_sample":
+                require(recipe["sample"],"该工具需要项目输入")
+                name="Example"+recipe["suffixes"][0]
+                body=recipe["sample"]
+            else:
+                f=it.inside(root,d["native"])
+                require(key not in ("iar","vscode") and profiles.applicable(key,f.name) and f.is_file() and 0<f.stat().st_size<=640000,"请选择对应格式的工作区文件")
+                name=f.name
+                body=f.read_text("utf-8-sig")
+                require(0<len(body)<=160000 and "\0" not in body,"需要 16 万字符以内的 UTF-8 文本文件")
+            require(self.hardware.acquire(False),"正在使用其他工程工具")
+            try:
+                binding=self.tools[key]["path"]
+                try:
+                    result=workbench.run(key,self.endpoints().get(key),str(root),name,{name:body},threading.Event())
+                    record=dict(ok=True,summary=result["summary"],folder=result["folder"])
+                except Exception as exc:
+                    record=dict(ok=False,summary=runner.short_error(str(exc)))
+                record.update(time=time.strftime("%Y-%m-%d %H:%M"),binding=binding,root=str(root),kind="示例" if op=="software_sample" else "文件",name=name)
+                with self.mutex:
+                    self.config.setdefault("samples",{})[key]=record
+                    self.save()
+                return record
+            finally:self.hardware.release()
+        if op=="circuit_preview":
+            import hashlib
+            require(root and re.fullmatch(r"ToolRuns/Multisim/[0-9]{8}-[0-9]{6}-[0-9a-f]{6}",d["folder"]),"请核对仿真目录")
+            file=root/d["folder"]/"schematic.png"
+            require(it.inside(root,file)==file,"预览位置已变化")
+            image=multisim.read(file)
+            require(hashlib.sha256(image).hexdigest()==d["digest"],"原理图预览已变化")
+            return dict(png=base64.b64encode(image).decode("ascii"))
+        if op=="circuit_source":
+            require(root,"请先设置产品工作区")
+            path=it.inside(root,d["native"])
+            require(path.is_file() and path.suffix.lower()==".cir" and path.stat().st_size<=64000,"请选择工作区内的 .cir 文件")
+            return dict(body=text(path.read_text("utf-8-sig"),16000))
+        if op=="circuit_run":
+            require(root and not self.demo,"请在正式工作区运行仿真")
+            job=dict(token=threading.Event(),id=text(d["id"],64),stage="检查网表与测量条件")
+            with self.mutex:
+                require(self.simulation is None,"已有手动仿真正在运行")
+                self.simulation=job
+            try:
+                exe=self.tools.get("multi",{}).get("path") or ""
+                ready=multisim.status(exe)
+                require(ready["available"],ready["message"])
+                return multisim.run(d["body"],d["test"],exe,root,job["token"],lambda msg:job.update(stage=msg))
+            finally:
+                with self.mutex:self.simulation=None
         if op=="reveal":
             require(root,"请先设置产品工作区")
             target=it.inside(root,d["target"]) if d.get("target") else root
@@ -394,13 +560,18 @@ class Desktop:
             elif root and t["id"]=="vscode":args.append(str(root))
             if t["id"]=="viv" and Path(t["path"]).suffix.lower()==".bat":
                 os.startfile(t["path"])
+            elif t["id"]=="imager" and len(args)==1:os.startfile(t["path"])
             else:subprocess.Popen(args,cwd=Path(t["path"]).parent,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             return dict(message="已请求启动 "+t["name"])
         if op=="operation":
             require(root,"请先设置产品工作区")
             require(self.hardware.acquire(False),"有工程工具正在执行，请等待结束")
+            from contextlib import ExitStack
+            locks=ExitStack()
             try:
                 fn=d["fn"]
+                key={"build":"keil","cube":"mx","plate":"sw","signals":"lc"}.get(fn)
+                if key:locks.enter_context(workbench.exclusive(key,threading.Event()))
                 if fn=="build":
                     project=it.inside(root,d["native"])
                     result=it.build_keil(self.tools["keil"]["path"],project,root)
@@ -437,7 +608,9 @@ class Desktop:
                         log(p,"","工程操作失败，已记录到项目复盘")
                         self.engine.save(p)
                 raise
-            finally:self.hardware.release()
+            finally:
+                locks.close()
+                self.hardware.release()
         raise ValueError("未知功能")
 
 def main():
@@ -464,6 +637,8 @@ def main():
             workers.submit(answer,req)
         with app.engine.lock:
             for token in app.consults.values():token.set()
+        with app.mutex:
+            if app.simulation:app.simulation["token"].set()
     app.engine.close()
     if not app.engine.active:app.store.close()
 if __name__=="__main__":main()

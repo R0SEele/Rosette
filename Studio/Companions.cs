@@ -89,6 +89,7 @@ public partial class Shell {
             case "approval":Approve();break;
             case "input":ContinueRepair();break;
             case "build":AttachBuild();break;
+            case "budget":case "evidence":Go("acceptance");break;
             case "tool":Go("tools");break;
             case "done":Go("files");break;
             case "ready":case "changes":case "blocked":case "limit":case "failed":Diagnostics(project);break;

@@ -53,12 +53,21 @@ public partial class Shell {
             var evidence=V();
             foreach(var item in data["validation"].A("checks"))evidence.Put(Desc(item.S()));
             foreach(var (key,entry) in data["validation"].Map("evidence")){
-                var name=key switch{"node"=>"JavaScript","arm"=>"Arm C · "+entry.S("setting"),_=>"XSim"};
+                var name=key switch{"node"=>"JavaScript","arm"=>"Arm C · "+entry.S("setting"),"multi"=>"Multisim","viv"=>"XSim",_=>meta["profiles"]?[key]?.S("title")??key};
                 evidence.Put(Label(name+"    "+(entry.B("passed")?"已通过":"未通过")));
                 if(entry.S("error")!="")evidence.Put(Desc(entry.S("error")));
                 foreach(var unit in entry.A("results")){
+                    if(key=="multi"){
+                        evidence.Put(Mono(unit.S("path")).Gap(0,10),SimulationResult(unit).Gap(0,6));
+                        continue;
+                    }
                     var ok=unit.I("exit")==0;
                     evidence.Put(Row(null,Mono(unit.S("path")),Ui.Tag(ok?"通过":"退出码 "+unit.I("exit"),ok)).Gap(0,6));
+                    if(unit.S("summary")!="")evidence.Put(Desc(unit.S("summary")));
+                    if(unit.S("folder")!=""&&workspace!=""){
+                        var resultDir=Path.Combine(workspace,unit.S("folder"));
+                        evidence.Put(Btn("打开结果目录",()=>Reveal(resultDir),"folder-open","bare"));
+                    }
                     if(unit.S("object_sha256")!="")evidence.Put(Mono("目标文件 SHA-256   "+unit.S("object_sha256")));
                 }
             }
@@ -133,17 +142,23 @@ public partial class Shell {
         }
         Dialog(external?"交付包诊断":"交付检查",panel,width:790);
     }
-    void AttachBuild(){
-        var fs=Input(project["build_candidate"].S("bitstream"),1,600,true);var report=Input(project["build_candidate"].S("timing"),1,600,true);
+    void AttachBuild()=>AttachModuleBuild("");
+    void AttachModuleBuild(string selected){
+        var modules=project["quality"].A("modules").Where(m=>m.S("target")=="flash").OrderBy(m=>m.B("verified")).ToList();
+        if(modules.Count==0){Notice("此项目没有高云位流目标");return;}
+        var module=Select(modules.Select(m=>(m.S("id"),m.S("id")+"   "+m.S("name")+(m.B("verified")?" · 已关联":""))),selected==""?modules[0].S("id"):selected);
+        JsonNode Candidate()=>project["build_candidates"]?[module.Key()]??(modules.Count==1?project["build_candidate"]:null);
+        var fs=Input(Candidate().S("bitstream"),1,600,true);var report=Input(Candidate().S("timing"),1,600,true);
         var confirmed=Check("我已确认文件来自本轮源码、器件和约束，已检查时序并满足要求");
+        module.SelectionChanged+=(_,_)=>{confirmed.IsChecked=false;fs.Text=Candidate().S("bitstream");report.Text=Candidate().S("timing");};
         FrameworkElement Choose(TextBox box,string filter)=>Row(null,box,Btn("选择",()=>{
             box.Text=Open(filter,workspace)??box.Text;
         },"folder-open").Gap(8));
-        Dialog("关联高云构建",V(Desc(project["build_candidate"]==null?"使用本轮工程在高云工具中构建，选择工作区内新生成的位流与时序报告。":"已填入本轮生成的文件。请核对器件与时序结果，确认后自动保存交付。"),
+        Dialog("关联高云构建",V(Label("目标模块"),module,Desc(Candidate()==null?"使用本轮工程在高云工具中构建，选择工作区内新生成的位流与时序报告。":"已填入本轮生成的文件。请核对器件与时序结果，确认后自动保存交付。"),
             Label("高云位流"),Choose(fs,"高云位流|*.fs"),Label("时序报告"),Choose(report,"时序报告|*.html;*.rpt;*.txt"),confirmed.Gap(0,18),
             Desc("墨玫只登记人工核对记录，不会向开发板写入数据。")),"关联",()=>Run(async()=>{
-                await engine.Call("action",new{id=pid,op="attach_build",rev=revision,bitstream=fs.Text,timing=report.Text,confirmed=confirmed.IsChecked==true});
-                Dismiss();await Refresh();Notice("已关联构建。可另存交付或导出 ZIP。");
+                await engine.Call("action",new{id=pid,op="attach_build",module=module.Key(),rev=revision,bitstream=fs.Text,timing=report.Text,confirmed=confirmed.IsChecked==true});
+                Dismiss();await Refresh();Notice("已关联本模块构建。可在工程验收页核对其余条件。");
             }),650);
     }
     void Discuss(JsonNode data,string role="lead",string focus="")=>Run(async()=>{

@@ -30,6 +30,7 @@ public partial class Shell {
         return project["quality"].A("issues").Any(i=>i.S("task")==id)?"returned":"submitted";
     }
     static string DisplayStage(JsonNode p){
+        if(p.S("status")=="paused"&&p.B("budget_hold"))return "budget";
         if(p.S("status") is "ready" or "changes" && p["hold"].S("kind")!="")return p["hold"].S("kind");
         if(p.S("status")=="ready"&&!p["quality"].B("can_accept"))return "blocked";
         return p.S("status")=="working"&&p.S("stage")!=""?p.S("stage"):p.S("status");
@@ -37,6 +38,7 @@ public partial class Shell {
     string ProgressText(){
         var st=DisplayStage(project);var round=project["repair"].I("round");
         if(project.S("interface_help")!="")return "接口多次往返，等待补充条件";
+        if(project.B("budget_hold"))return "Token 预算已用完，可在工程验收页调整";
         if(st=="approval")return $"请核对 {workers.Count()} 项任务的分工和验收要求";
         if(st=="clarifying")return $"架构师有 {project.A("questions").Count} 个问题等你答复";
         if(st=="ready"&&round==0)return "本轮交付检查通过，等待你验收";
@@ -51,7 +53,7 @@ public partial class Shell {
                 "rechecking"=>"正在核对修复结果与整套工程",
                 "coordinating"=>"正在调整跨模块修复方案",
                 "checking"=>"正在核对工程接口与交付目标",
-                "simulating"=>"正在运行 Verilog 自检",
+                "simulating"=>"正在运行工程仿真",
                 "building"=>"正在生成高云位流与时序报告",_=>""};
             if(label!="")return (round>0?$"第 {round} 轮   ·   ":"")+label;
         }
@@ -84,7 +86,8 @@ public partial class Shell {
             }
         }else if(st=="done")Add("导出成果",Export,"download","primary");
         bool blocked=st=="ready"&&!project["quality"].B("can_accept");
-        Add("交付检查",()=>Diagnostics(project),"shield-check");
+        if(project["hold"].S("kind")=="evidence"||project.B("budget_hold"))Add("工程验收",()=>Go("acceptance"),"shield-check","rose");
+        else Add("交付检查",()=>Diagnostics(project),"shield-check");
         if(!IsRunning)Add("",()=>TrashDialog(project),"trash-2","bare");
         var title=V(Row(Ui.Tag(State(DisplayStage(project)),!blocked&&st is ("done" or "ready")).Gap(0,0,11),Txt(project.S("title"),19,Ink,true).Hint(project.S("title")),actions),
             Row(null,progressText=Txt(ProgressText(),14,blocked||st=="changes"?Wine:Muted,true,true),

@@ -2,7 +2,7 @@
 import hashlib, json, re
 from pathlib import PurePosixPath
 import quality
-from team import require, safe_path
+from team import require, safe_path, MAX_TASKS, MAX_PATHS
 
 MAX_ROUNDS=5
 MAX_RETRIES=2
@@ -29,11 +29,11 @@ def plan(p,tasks):
     owners=[n for n in tasks if n["role"]=="fpga"]
     if not owners and "fpga" not in p["roles"]:return
     instruction="集成完整工程，核对顶层、器件、依赖和相对引用。仅使用已证实的板卡引脚和时钟，禁止猜测。"
-    if len(tasks)<11:
+    if len(tasks)<MAX_TASKS:
         tasks.append(dict(id=f"T{len(tasks)+1}",role="fpga",title="集成工程与约束",brief=instruction,
                          check="核对所有设计文件、板级接口及必要约束，排除测试台。",skills=[],
                          paths=extra,depends=[n["id"] for n in tasks]))
-    elif owners and len(owners[-1]["paths"])+len(extra)<=5:
+    elif owners and len(owners[-1]["paths"])+len(extra)<=MAX_PATHS:
         owners[-1]["paths"]+=extra
         owners[-1]["brief"]+="\n"+instruction
 
@@ -47,10 +47,15 @@ def native_issues(p):
     if not quality.gowin(p):return []
     files=quality.files_of(p)
     problems=[]
-    for check,ext in zip(quality.inspect(p)["checks"][:4],(HDL,".gprj",".cst",".sdc")):
-        if check["ok"] or not check["required"]:continue
-        path=next((k for k in files if k.lower().endswith(ext) and (ext!=HDL or design_path(k))),"")
-        problems.append(dict(task=owner(p,path),reason="未满足交付目标 · "+check["label"],fix=check["fix"]))
+    report=quality.inspect(p)
+    for module in report["modules"]:
+        if module["family"]!="gowin":continue
+        checks=[c for c in report["checks"] if c.get("module")==module["id"] and c.get("category")=="native"]
+        for check,ext in zip(checks,(HDL,".gprj",".cst",".sdc")):
+            if check["ok"] or not check["required"]:continue
+            path=next((k for k in module["files"] if k.lower().endswith(ext) and (ext!=HDL or design_path(k))),"")
+            task=owner(p,path) if path or not module["owners"] else module["owners"][-1]
+            problems.append(dict(task=task,category="implementation",reason="未满足交付目标 · "+check["label"],fix=check["fix"]))
     return problems
 
 def additions(p,requested):
@@ -69,7 +74,7 @@ def additions(p,requested):
         require(path.startswith(n["role"]+"/"),"补充文件须在对应岗位目录内")
         require(not any(key==k or key.startswith(k+"/") or k.startswith(key+"/") for k in used),"补充文件与已有任务冲突")
         require(not quality.gowin(p) or not key.endswith((".fs",".hex")),"禁止用文本补充位流")
-        require(len(n["paths"])+len(extra.get(task,[]))<10,"单项任务文件过多")
+        require(len(n["paths"])+len(extra.get(task,[]))<MAX_PATHS,"单项任务文件过多")
         extra.setdefault(task,[]).append(path)
         used.add(key)
     return extra
@@ -96,12 +101,12 @@ def invalidate(p,targets,issues,extra=None):
         n.update(state="pending",result=None,started=None,finished=None,error="")
         for field in ("retry_hint","partial","batch_run","small_batches","receipt","checkpoint"):n.pop(field,None)
         n.pop("used_skills",None)
-    for k in ("delivery","build","validation","hold","phase","build_candidate","build_input"):p.pop(k,None)
+    for k in ("delivery","build","builds","build_candidates","validation","hold","phase","build_candidate","build_input"):p.pop(k,None)
     p["status"]="working"
     return sorted(dirty-{"review"})
 
 def clear(p):
-    for k in ("repair","hold","validation","phase","build_candidate","build_input","improvement","baseline","optimizing"):p.pop(k,None)
+    for k in ("repair","hold","build_candidates","builds","validation","phase","build_candidate","build_input","improvement","baseline","optimizing"):p.pop(k,None)
 
 def stage(p):
     if p["status"]=="working":

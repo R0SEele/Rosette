@@ -269,6 +269,9 @@ public partial class Shell {
         var families=OtherOptions().Skip(4).First();
         families.SelectedIndex=1;Expect(families.Key()=="stm32","incorrect module");
         await ClickTest("添加模块");UpdateLayout();
+        var targets=Descendants<ComboBox>(Sheet).Where(c=>c.Tag as string=="module-target").ToArray();
+        Expect(targets.Length==3&&targets[0].Key()=="pcb"&&targets[1].Key()=="firmware"&&targets[2].Key()=="software","module target recommendation");
+        foreach(var goal in targets)goal.SelectedItem=goal.Items.OfType<ComboBoxItem>().Single(i=>i.Tag as string=="source");
         var boxes=Descendants<TextBox>(Sheet).ToArray();boxes[0].Text="多通道采集系统";
         var route=OtherOptions().ElementAt(5);
         route.SelectedIndex=2;
@@ -328,6 +331,7 @@ public partial class Shell {
         Expect(project.A("modules").Count==3,"modules not saved");
         Expect(nodes.Count==6&&nodes.Skip(1).All(n=>n.S("state")=="pending"),"unexpected work before confirmation");
         await Snap("flow");
+        Go("acceptance");await Snap("acceptance");SetPalette(true);await Snap("acceptance-dark");SetPalette(false);Go("flow");UpdateLayout();
         var originalWorld=world;
         var originalNode=world.Children.OfType<Button>().First();
         for(int i=0;i<60;i++){
@@ -357,6 +361,9 @@ public partial class Shell {
         Go("flow");Approve();await IdleTest();await Snap("confirm");
         var cpu=Descendants<ComboBox>(Sheet).Single(c=>c.Tag as string=="arm-target");
         Expect(cpu.Key()==""&&cpu.Items.Count==8,"processor selection missing or assumed");
+        var syntaxChoices=Descendants<CheckBox>(Sheet).Where(c=>c.Tag as string=="tool-py").ToList();
+        Expect(syntaxChoices.Count==2&&syntaxChoices.All(c=>c.IsChecked==false),"per-file Python choices");
+        syntaxChoices[0].IsChecked=true;
         cpu.BringIntoView();await Snap("validation-options");await ClickTest("确认派工");
         var runGraph=world;
         await AwaitState("ready");
@@ -376,6 +383,7 @@ public partial class Shell {
         Expect(project.Map("skill_installed").Count()>=4,"missing skill assignments");
         Go("skills");await skillLoading;await Snap("installed");Go("flow");
         Expect(File.Exists(Path.Combine(project.S("delivery"),".rosette-report.json")),"no report");
+        Expect(project["validation"]["evidence"]["py"].B("passed")&&project["validation"]["evidence"]["py"].I("count")==1,"tool selection did not run on exactly one source");
         var original=project.S("delivery");
         Expect(File.Exists(Path.Combine(original,"docs","ASSEMBLY.md")),"missing assembly document");
         Go("files");EditDocuments();await ClickTest("基础交接");UpdateLayout();
@@ -422,10 +430,28 @@ public partial class Shell {
         Dismiss();
         var zip=Path.Combine(test,"test.zip");
         await engine.Call("export",new{id=pid,native=zip});
-        using(var data=ZipFile.OpenRead(zip))Expect(data.Entries.Count==9&&data.GetEntry(".rosette-report.json")!=null&&data.GetEntry("README.md")!=null&&data.GetEntry("docs/USER_GUIDE.md")!=null&&data.GetEntry("docs/ASSEMBLY.md")==null,"incomplete ZIP");
+        using(var data=ZipFile.OpenRead(zip))Expect(data.Entries.Count==10&&data.GetEntry("Engineering/py/01/verification.json")!=null&&data.GetEntry(".rosette-report.json")!=null&&data.GetEntry("README.md")!=null&&data.GetEntry("docs/USER_GUIDE.md")!=null&&data.GetEntry("docs/ASSEMBLY.md")==null,"incomplete ZIP");
         await DevicesUpdate(false);
         foreach(var id in new[]{"files","log","people","tools","space","devices"}){
             Go(id);await Snap(id);
+            if(id=="tools"){
+                var toolIds=meta.Map("tools").Select(kv=>kv.Key).ToHashSet(StringComparer.Ordinal);
+                var profileIds=meta.Map("profiles").Select(kv=>kv.Key).ToHashSet(StringComparer.Ordinal);
+                var extras=profileIds.Except(toolIds).ToArray();
+                Expect(toolIds.IsSubsetOf(profileIds)&&extras.Length==1&&extras[0]=="vivimpl","missing software profiles");
+                ToolDetail(meta["tools"]["keil"]);await Snap("tool-profile");
+                Expect(Descendants<TextBox>(Sheet).Any(t=>t.Text.Contains("app_init")),"Keil profile example");
+                SetPalette(true);await Snap("tool-dark");SetPalette(false);Dismiss();
+                DeskClick(Body,"Multisim 电路仿真");UpdateLayout();
+                Expect(Descendants<TextBox>(Sheet).Any(t=>t.Text.Contains("R2 vout 0 1k")),"Multisim netlist editor");
+                await Snap("multisim");
+                var analysis=Descendants<ComboBox>(Sheet).First();analysis.SelectedIndex=1;
+                SetPalette(true);await Snap("multisim-dark");SetPalette(false);Dismiss();
+                var sampleTrace=JsonNode.Parse("""{"summary":"vout 末值 2.5 V · 要求 2.49 至 2.51 V · 3 点","version":"离线界面测试","components":3,"pins":6,"exit":0,"folder":"ToolRuns/Multisim/example","test":{"command":"dc v1 0 5 2.5"},"trace":[[0,0],[2.5,1.25],[5,2.5]]}""");
+                Dialog("仿真结果",SimulationResult(sampleTrace),width:640);await Snap("multisim-result");
+                Expect(Descendants<System.Windows.Shapes.Polyline>(Sheet).Any(c=>c.Points.Count==3),"Multisim result curve");
+                Dismiss();
+            }
             if(id=="tools"||id=="space"||id=="devices"){
                 var scroll=(ScrollViewer)Body.Content;
                 if(id=="tools"){scroll.ScrollToVerticalOffset(140);UpdateLayout();}

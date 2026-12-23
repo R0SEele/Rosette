@@ -30,9 +30,9 @@ public partial class Shell:Window{
     static readonly FontFamily NotoFace=new("Segoe UI, Noto Sans SC, Microsoft YaHei UI");
     string preferences=>Path.Combine(test??DataFolder,"display.json");
     static readonly (string id,string icon,string label)[] tabs=[
-        ("home","house","项目首页"),("flow","workflow","协作画布"),("files","files","交付文件"),("log","history","运行记录"),("skills","puzzle","项目技能"),
+        ("home","house","项目首页"),("flow","workflow","协作画布"),("acceptance","shield-check","工程验收"),("files","files","交付文件"),("log","history","运行记录"),("skills","puzzle","项目技能"),
         ("lessons","book-open","项目复盘"),("people","users-round","专业团队"),("templates","file-text","文档模板"),("tools","layers-3","软件支持"),("devices","cable","设备连接"),("space","folder-open","产品工作区"),("trash","trash-2","回收站")];
-    static string State(string s)=>s switch{"fixqueued"=>"待修复","fixing"=>"修复中","assigning"=>"分配中","optimizing"=>"功能优化中","repairing"=>"自动修复中","coordinating"=>"架构师协调中","rechecking"=>"独立复审中","checking"=>"集成检查中","simulating"=>"行为仿真中","building"=>"构建中","input"=>"待补充资料","build"=>"待核对构建","limit"=>"修复已暂停","tool"=>"待配置工具","clarifying"=>"待答复","planning"=>"规划中","approval"=>"待确认方案","working"=>"执行中","ready"=>"待验收","done"=>"已验收","submitted"=>"已提交","approved"=>"已确认","planned"=>"已拟定","returned"=>"需修改","rejected"=>"未通过","passed"=>"已通过","blocked"=>"待补交付","active"=>"进行中","paused"=>"已暂停","stopping"=>"停止中","changes"=>"待修改","failed"=>"需处理",_=>"等待中"};
+    static string State(string s)=>s switch{"fixqueued"=>"待修复","fixing"=>"修复中","assigning"=>"分配中","optimizing"=>"功能优化中","repairing"=>"自动修复中","coordinating"=>"架构师协调中","rechecking"=>"独立复审中","checking"=>"集成检查中","simulating"=>"工程仿真中","building"=>"构建中","input"=>"待补充资料","build"=>"待核对构建","limit"=>"修复已暂停","tool"=>"待配置工具","budget"=>"预算已用完","evidence"=>"待补证据","clarifying"=>"待答复","planning"=>"规划中","approval"=>"待确认方案","working"=>"执行中","ready"=>"待验收","done"=>"已验收","submitted"=>"已提交","approved"=>"已确认","planned"=>"已拟定","returned"=>"需修改","rejected"=>"未通过","passed"=>"已通过","blocked"=>"待补交付","active"=>"进行中","paused"=>"已暂停","stopping"=>"停止中","changes"=>"待修改","failed"=>"需处理",_=>"等待中"};
     string Role(string id)=>meta?["roles"]?[id]?[0].S()??id;
     string RoleIcon(string id)=>meta?["roles"]?[id]?[1].S()??"users-round";
     bool Modal=>Shade.Visibility==Visibility.Visible;
@@ -178,6 +178,7 @@ public partial class Shell:Window{
             else Render();
         }else if(page=="lessons"&&(before.A("incidents").Count!=project.A("incidents").Count||before.S("status")!=project.S("status")))RefreshPage(Lessons());
         else if(page=="log")AppendHistory(before);
+        else if(page=="acceptance")RefreshPage(AcceptancePage());
         else if(page=="files"&&(!SamePlan(before)||before.S("status")!=project.S("status")||
             before.A("nodes").Zip(nodes).Any(pair=>pair.First.S("state")!=pair.Second.S("state"))))RefreshPage(Files());
         else if(page=="skills"&&(!SamePlan(before)||before.S("status")!=project.S("status")))RefreshPage(Skills());
@@ -236,13 +237,13 @@ public partial class Shell:Window{
         paintNodes.Clear();paintEdges.Clear();Sidebar();HeaderButtons.Children.Clear();
         string label=tabs.First(t=>t.id==page).label;
         Crumb.Content=H(Icon(tabs.First(t=>t.id==page).icon,16,Muted),Txt(label,13,Muted).Gap(9),page=="flow"&&project!=null?H(Icon("chevron-right",14,Muted).Gap(9,0,9),Txt(project.S("title"),13,Ink,true).Wide(180)):null);
-        if(page=="home")HeaderButtons.Put(Btn("检查交付包",()=>InspectPackage(),"files","rose").Gap(0,0,8),Btn("设置",Settings,"sliders-horizontal","bare"));
+        if(page=="home")HeaderButtons.Put(Btn("接手工程",ImportProject,"folder-open","bare").Gap(0,0,8),Btn("检查交付包",()=>InspectPackage(),"files","rose").Gap(0,0,8),Btn("设置",Settings,"sliders-horizontal","bare"));
         else if(page=="flow"&&project!=null)HeaderButtons.Put(Btn("询问工程师",()=>Discuss(project),"send","rose").Gap(0,0,8),Btn("模型设置",ProjectModels,"settings-2","bare").Hint("项目模型 · "+ModelName(project.S("codex_model"))));
         else if(page!="flow"&&project!=null)HeaderButtons.Put(Btn("回到画布",()=>Go("flow"),"workflow","bare"));
         UIElement main=page switch{
             "home"=>Home(),"templates"=>Templates(),"people"=>People(),"space"=>Space(),"tools"=>Tools(),"devices"=>Devices(),"trash"=>Bin(),
             _ when project==null=>Empty("还没有项目","新建项目后，这里会显示对应的"+label+"。"),
-            "flow"=>Flow(),"lessons"=>Lessons(),"files"=>Files(),"log"=>History(),"skills"=>Skills(),_=>Home()
+            "flow"=>Flow(),"acceptance"=>AcceptancePage(),"lessons"=>Lessons(),"files"=>Files(),"log"=>History(),"skills"=>Skills(),_=>Home()
         };
         Body.Content=page=="home"||page=="flow"&&project!=null?main:Scroll(Box(main,"Transparent",0).Gap(30,26,30,28));
     }

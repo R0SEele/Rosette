@@ -7,6 +7,9 @@ from team import require
 
 def local_tools(tools):
     result={}
+    from multisim import status
+    exe=tools.get("multi",{}).get("path") or ""
+    if status(exe)["available"]:result["multi"]=exe
     for key,entry,names in (("viv","vivado.bat",("xvlog.bat","xelab.bat","xsim.bat")),
                             ("gowin","gw_ide.exe",("gw_sh.exe",))):
         exe=Path(tools.get(key,{}).get("path",""))
@@ -109,7 +112,7 @@ def static(p):
 
 def command(exe,args,cwd,token,timeout=180):
     """Fixed executables, generated ASCII basenames and no user command strings."""
-    require(exe.name.lower() in {"xvlog.bat","xelab.bat","xsim.bat","gw_sh.exe","armclang.exe","node.exe"} and exe.is_file(),"请重新检测工程工具")
+    require(exe.name.lower() in {"xvlog.bat","xelab.bat","xsim.bat","vivado.bat","gw_sh.exe","armclang.exe","node.exe"} and exe.is_file(),"请重新检测工程工具")
     require(not re.search(r'[&|<>^%!"\r\n]',str(exe)) and all(re.fullmatch(r"[-A-Za-z0-9_./=]+",s) for s in args),"工具目录或参数不适用于自动验证")
     require(not token.is_set(),"已停止")
     output=cwd/"tool.log"
@@ -140,7 +143,7 @@ def failure(code,log,tb=""):
     return ""
 
 def simulate(p,tools,token,notify,proof):
-    files={k:v for k,v in quality.files_of(p).items() if k.lower().endswith(".v")}
+    files={k:v for k,v in quality.files_of(p).items() if k.lower().endswith((".v",".sv"))}
     benches=[(k,t) for k,v in files.items() for t in re.findall(r"(?m)^\s*module\s+(tb_\w{1,72})\b",v,re.ASCII)]
     prior=p.get("repair",{}).get("benches",{})
     now={tb:path for path,tb in benches}
@@ -161,7 +164,7 @@ def simulate(p,tools,token,notify,proof):
         cwd=Path(d)
         names={}
         for i,(path,body) in enumerate(files.items()):
-            short=f"unit{i}.v"
+            short=f"unit{i}"+Path(path).suffix.lower()
             names[short]=path
             (cwd/short).write_text(body,encoding="utf8",newline="")
         def run(tool,args,default="",tb=""):
@@ -176,16 +179,19 @@ def simulate(p,tools,token,notify,proof):
             else:
                 proof["issues"].append(issue(p,path,message,"检查完整设计及测试台。修复根因，保留失败断言和原验收标准，成功时单独输出 PASS。"))
             return False
-        if not run("xvlog.bat",list(names)):return
+        if not run("xvlog.bat",(["-sv"] if any(k.endswith(".sv") for k in names) else [])+list(names)):return
         for i,(path,tb) in enumerate(benches):
             name=f"sim_{i}"
             if run("xelab.bat",[tb,"-s",name,"-timescale","1ns/1ps"],path) and run("xsim.bat",[name,"-runall"],path,tb):
                 proof["checks"].append("XSim 行为仿真通过 · "+tb)
             if proof.get("blocked"):return
 
-def native_recipe(p):
+def native_recipe(p,module=None):
     """Reconstruct only the supported, declarative subset. Never source project scripts."""
     files=quality.files_of(p)
+    if module:
+        import delivery
+        files=delivery.scope_files(p,module,files)
     projects=[(k,v) for k,v in files.items() if k.lower().endswith(".gprj") and quality.check_project(k,v,files)]
     require(len(projects)==1,"请在高云 IDE 中核对多工程构建范围。")
     name,xml=projects[0]
@@ -218,12 +224,12 @@ def native_recipe(p):
     lines.append("run all")
     return inputs,"\n".join(lines)+"\n"
 
-def build(p,tools,token,notify,proof):
+def build(p,tools,token,notify,proof,module=None):
     if "gowin" not in tools:
         proof["blocked"]="请配置高云 FPGA Designer，或关联本轮位流与时序报告。"
         return
     from integrations import newdir
-    inputs,script=native_recipe(p)
+    inputs,script=native_recipe(p,module)
     notify("正在进行高云综合、布局布线与位流生成")
     folder=newdir(p["workspace"],"ToolRuns/Gowin")
     for name,(_,body) in inputs.items():(folder/name).write_text(body,encoding="utf8",newline="")
@@ -245,8 +251,10 @@ def build(p,tools,token,notify,proof):
         return
     report=timing[0].read_bytes()[:4000000].decode("utf8","replace")
     if quality.negative_timing(report):
-        proof["issues"].append(issue(p,"","本轮高云时序报告存在违例","检查时钟、关键路径和流水级，不得放宽目标时钟规避问题。"))
+        proof["issues"].append(issue(p,next(iter(inputs.values()))[0],"本轮高云时序报告存在违例","检查时钟、关键路径和流水级，不得放宽目标时钟规避问题。"))
         return
-    proof["candidate"]=dict(bitstream=str(fs[0]),timing=str(timing[0]))
+    candidate=dict(bitstream=str(fs[0]),timing=str(timing[0]))
+    if module:proof.setdefault("candidates",{})[module["id"]]=candidate
+    proof.setdefault("candidate",candidate)
     proof["checks"].append("高云工具已生成位流与报告，时序待核对")
     proof["blocked"]="位流与报告已生成，请核对器件和时序。"

@@ -3,6 +3,11 @@ namespace Rosette;
 public partial class Shell {
     string toolKind="",toolFamily="",query="";
     bool installedOnly;
+    string capability="";
+    JsonNode LastSample(JsonNode t){
+        var last=meta["samples"]?[t.S("id")];
+        return last!=null&&last.S("binding")==t.S("path")&&meta["profiles"][t.S("id")].B("ready")?last:null;
+    }
     IEnumerable<(string,string)> Families()=>meta.Map("platforms").Select(kv=>(kv.Key,kv.Value.S()));
     FrameworkElement Tools(){
         var tools=meta.Map("tools").Select(kv=>kv.Value).ToList();
@@ -10,18 +15,23 @@ public partial class Shell {
         var sub=new ContentControl{HorizontalContentAlignment=HorizontalAlignment.Stretch}.Wide(184).Gap(8,0,8);
         var text=Input(query,1,100);text.ToolTip="搜索软件或扩展名";
         var local=Check("仅已安装",installedOnly).Gap(10);
+        var mode=Select(new[]{("","全部能力"),("后台执行","后台执行"),("文件处理","文件处理"),("设备检查","设备检查"),("人工操作","人工操作"),("需配置","需配置")},capability).Wide(133);
         var list=V();
         void Draw(){
             list.Children.Clear();
             var matches=tools.Where(t=>(!installedOnly||t.S("path")!="")&&(toolKind==""||t.Keys("kinds").Contains(toolKind))&&
                 (toolFamily==""||t.Keys("matches").Contains(toolFamily))&&
-                (t.S("name")+" "+Join(t.Keys("aliases"))+" "+string.Join(" ",t.Keys("ext"))+" "+Roles(t)).Contains(query.Trim().TrimStart('.'),StringComparison.OrdinalIgnoreCase));
+                (capability==""||(capability=="需配置"?meta["profiles"][t.S("id")].S("status") is "需配置" or "未检测":meta["profiles"][t.S("id")].S("mode")==capability))&&
+                (t.S("name")+" "+meta["profiles"][t.S("id")].S("title")+" "+Join(meta["profiles"][t.S("id")].Keys("suffixes"))+" "+Join(t.Keys("aliases"))+" "+string.Join(" ",t.Keys("ext"))+" "+Roles(t)).Contains(query.Trim().TrimStart('.'),StringComparison.OrdinalIgnoreCase));
             foreach(var t in matches.OrderByDescending(t=>t.S("path")!="")){
                 string k=t.S("id");var exists=t.S("path")!="";
-                var act=H(exists?Ui.Tag("已检测",true):Txt("未检测",12,Muted),
+                var profile=meta["profiles"][k];
+                var last=LastSample(t);
+                var scope=last==null?profile.S("status"):last.S("kind")+(last.B("ok")?"通过":"失败");
+                var act=H(Ui.Tag(scope,last==null?profile.B("ready")&&profile.S("mode")!="文件处理":last.B("ok")).Hint(profile.S("detail")),
                     exists&&k is not ("arm" or "node")?Btn(k=="ssh"?"设备":"启动",()=>{if(k=="ssh")Go("devices");else Launch(k);},"arrow-up-right").Gap(10):null,
                     Btn("配置",()=>ToolDetail(t),"settings-2","bare").Gap(4));
-                list.Put(ListItem(RoleIcon(t.Keys("roles")[0]),t.S("name"),Roles(t)+"    ·    "+(t.A("ext").Count>0?string.Join("  ",t.Keys("ext").Take(5).Select(v=>"."+v)):"系统工具"),act));
+                list.Put(ListItem(RoleIcon(t.Keys("roles")[0]),t.S("name"),profile.S("title")+"    ·    "+(exists?Brief(Roles(t),26):"未检测到主程序"),act));
             }
             if(list.Children.Count==0)list.Put(Empty("没有匹配的软件","调整类型和系列，或手动添加本机程序。"));
         }
@@ -31,17 +41,19 @@ public partial class Shell {
             sub.Content=sel;sel.IsEnabled=t!=null;
             sel.SelectionChanged+=(_,_)=>{toolFamily=sel.Key();Draw();};Draw();
         }
+        mode.SelectionChanged+=(_,_)=>{capability=mode.Key();Draw();};
         cat.SelectionChanged+=(_,_)=>{toolKind=cat.Key();toolFamily="";Change();};
         text.TextChanged+=(_,_)=>{query=text.Text;Draw();};
         local.Click+=(_,_)=>{installedOnly=local.IsChecked==true;Draw();};Change();
         var ops=Wrap();
+        ops.Put(Btn("Multisim 电路仿真",MultisimDialog,"activity","rose").Gap(0,4,7,5));
         foreach(var (k,name,icon) in new[]{("signals","立创 EDA 信号图","git-fork"),("plate","SOLIDWORKS 零件","box"),("dxf","DXF 板框","layout-grid"),("cube","CubeMX 工程","cpu"),("build","Keil 构建","play")})
             ops.Put(Btn(name,()=>Operation(k),icon).Gap(0,4,7,5));
-        return V(PageHead("软件支持","已检测到 "+tools.Count(t=>t.S("path")!="")+" / "+tools.Count+" 款工具。点击配置查看支持的操作与格式。",
+        return V(PageHead("软件支持","已检测到 "+tools.Count(t=>t.S("path")!="")+" / "+tools.Count+" 款。后台执行需派工授权，文件处理可独立使用。",
             H(Btn("扫描目录",ScanFolders,"folder-open","bare"),Btn("重新扫描",()=>UpdateTools(new{}),"refresh-cw"),Btn("添加软件",()=>Bind(""),"plus","primary").Gap(8))),
             Box(V(Row(null,Txt("工程操作",14,Ink,true),Btn("预览文件",Inspect,"file-text","bare")),ops,
             Desc(workspace==""?"请先在产品工作区中选择文件夹。":workspace)),Paper,14,10,Line),
-            Row(H(cat,sub),Row(Ui.Icon("search",16,Muted).Gap(0,0,7),text),local).Gap(0,21,0,11),list);
+            Row(H(cat,sub,mode.Gap(0,0,9)),Row(Ui.Icon("search",16,Muted).Gap(0,0,7),text),local).Gap(0,21,0,11),list);
     }
     void ScanFolders(){
         var paths=meta.Keys("scan_roots").ToList();
@@ -68,9 +80,39 @@ public partial class Shell {
     }
     void ToolDetail(JsonNode t){
         var k=t.S("id");
-        var panel=V(Label("程序位置"+(t.S("source")==""?"":"  ·  "+t.S("source"))),Mono(t.S("path")==""?"尚未检测到":t.S("path")),t.B("stale")?Txt("原绑定已失效，已尝试自动查找。",13,Wine):null,Label("适用岗位"),Desc(Roles(t)),Label("文件格式"),Desc(Join(t.Keys("ext"))),
-            Label("操作范围"),Desc(t.S("note")==""?"支持手动启动和打开兼容文件。":t.S("note")));
+        var profile=meta["profiles"][k];
+        var panel=V(Row(null,Txt(profile.S("title"),16,Ink,true,true),Ui.Tag(profile.S("mode"),profile.B("ready"))),
+            Desc(profile.S("detail")),Label("程序位置"+(t.S("source")==""?"":"  ·  "+t.S("source"))),Mono(t.S("path")==""?"尚未检测到":t.S("path")),
+            t.B("stale")?Txt("原绑定已失效，已尝试自动查找。",13,Wine):null);
+        if(profile.S("endpoint")!=""&&profile.S("endpoint")!=t.S("path"))panel.Put(Label("执行方式"),Mono(profile.S("endpoint")));
+        if(profile.S("status")=="需配置")panel.Put(Txt("此操作需要补充配置",13,Wine,true));
+        if(!profile.B("ready")&&profile.S("override")!="")panel.Put(Desc("原组件路径已失效，可恢复自动查找。"));
+        if(!profile.B("ready")&&profile.S("helper")!="")panel.Put(Desc("请指定主程序并检查同一安装目录中的 "+profile.S("helper")));
+        if(profile.A("suffixes").Count>0){
+            panel.Put(Label("派工输入    "+Join(profile.Keys("suffixes"))),Desc("架构师分配对应文件后，确认派工时可勾选此项。未通过会退回负责人或暂停验收。"));
+            if(profile.S("sample")!="")panel.Put(Input(profile.S("sample"),3,4096,true).Gap(0,8));
+        }
+        var last=LastSample(t);
+        if(last!=null)panel.Put(Label("最近"+last.S("kind")+"    "+last.S("time")+"    "+Brief(last.S("name"),30)),Desc(last.S("summary")));
         var actions=Wrap(Btn("指定程序",()=>Bind(k),"folder-open").Gap(0,5,7));
+        if(profile.B("ready")&&profile.A("suffixes").Count>0&&k is not ("vscode" or "iar")){
+            if(profile.S("sample")!="")actions.Put(Btn("试跑示例",()=>TrySoftware(k),"play","rose").Gap(0,5,7));
+            actions.Put(Btn("运行工作区文件",()=>TrySoftware(k,true),"file-code-2").Gap(0,5,7));
+            if(last?.B("ok")==true&&last.S("root")==workspace)actions.Put(Btn("查看结果",()=>Reveal(Path.Combine(workspace,last.S("folder"))),"folder-open").Gap(0,5,7));
+        }
+        if(profile.B("separate")&&t.S("path")!=""){
+            actions.Put(Btn("指定执行组件",()=>{
+                var helper=Open("执行组件|"+profile.S("helper").Replace('|',';'));
+                if(helper!=null)UpdateTools(new{key=k,helper});
+            },"settings-2").Gap(0,5,7));
+            if(profile.S("override")!="")actions.Put(Btn("恢复自动查找",()=>UpdateTools(new{key=k,helper=""}),"refresh-cw","bare").Gap(0,5,7));
+        }
+        if(k=="imager")actions.Put(Btn("核对镜像",VerifyImage,"shield-check").Gap(0,5,7));
+        if(k is "ssh" or "moba")actions.Put(Btn("设备连接",()=>{Dismiss();Go("devices");},"square-terminal").Gap(0,5,7));
+        if(k=="multi"){
+            panel.Put(Label("自动化组件"),Desc(meta["multisim"].S("message")),Mono(meta["multisim"].S("python")));
+            actions.Put(Btn("绘图并仿真",MultisimDialog,"activity","rose").Gap(0,5,7));
+        }
         if(t.S("path")!=""&&k is not ("ssh" or "arm" or "node"))actions.Put(Btn("启动",()=>Launch(k),"arrow-up-right").Gap(0,5,7));
         if(t.B("custom"))actions.Put(Btn("移除绑定",()=>Ask("移除软件绑定？","保留软件和文件。内置软件会重新检测安装路径。","移除",()=>UpdateTools(new{remove=k}),true),"trash-2","danger").Gap(0,5,7));
         if(t.S("path")!=""&&t.A("ext").Count>0&&k is not ("mat" or "viv" or "ren" or "cubeide" or "imager" or "ssh")){
@@ -79,10 +121,33 @@ public partial class Shell {
                 var file=Open(dir:workspace);if(file!=null)Launch(k,file);
             },"file-code-2").Gap(0,5,7));
         }
-        panel.Put(actions.Gap(0,17));Dialog(t.S("name"),panel);
+        panel.Put(actions.Gap(0,15),Rule().Gap(0,15,0,9),Desc("适用岗位    "+Roles(t)));
+        if(t.A("ext").Count>0)panel.Put(Desc("文件格式    "+Join(t.Keys("ext"))));
+        Dialog(t.S("name"),panel,width:695);
+    }
+    void TrySoftware(string key,bool useFile=false){
+        if(workspace==""){Notice("请先设置产品工作区。");return;}
+        var filter=string.Join(";",meta["profiles"][key].Keys("suffixes").Select(s=>"*"+s));
+        var native=useFile?Open("工程输入|"+filter,workspace):null;
+        if(useFile&&native==null)return;
+        Run(async()=>{
+            Notice("正在运行，结果将保存在工作区的 ToolRuns 文件夹中…");
+            var r=await engine.Call(useFile?"software_file":"software_sample",new{key,root=workspace,native});
+            meta=await engine.Call("info");if(page=="tools")RefreshPage(Tools());ToolDetail(meta["tools"][key]);
+            Notice(r.B("ok")?"已完成    "+r.S("summary"):"未通过    "+r.S("summary"));
+        });
+    }
+    void VerifyImage(){
+        if(workspace==""){Notice("请先设置产品工作区。");return;}
+        var native=Open("系统镜像|*.img;*.xz;*.zip;*.iso",workspace);if(native==null)return;
+        var sha=Input("",1,64);
+        Dialog("核对系统镜像",V(Mono(native),Label("镜像发布方提供的 SHA-256"),sha,Desc("只读取文件。不会写入存储卡。")),"核对",()=>Run(async()=>{
+            var result=await engine.Call("check_image",new{root=workspace,native,sha=sha.Text});
+            Info("镜像校验",result.S("message"));
+        }));
     }
     void Bind(string key){
-        var native=Open("应用程序|*.exe");
+        var native=Open(key=="viv"?"Vivado|vivado.bat":"应用程序|*.exe");
         if(native==null)return;
         if(key!=""){UpdateTools(new{key,native});return;}
         var name=Input(Path.GetFileNameWithoutExtension(native),1,70);

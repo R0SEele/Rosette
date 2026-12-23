@@ -84,7 +84,7 @@ public partial class Shell {
             Btn("复制全部问题",()=>CopyQuestion(string.Join("\n\n",questions.Select((q,i)=>$"{i+1}. {Full(q)}"))),"copy","bare")),
             Desc("可直接粘贴截图，也可以只发图片。每题最多 3 张，每轮共 6 张。图片随项目保存在本机，仅发给架构师模型，提交前请遮挡敏感信息。"));
         foreach(var q in questions){
-            var box=Input("",2,600);
+            var box=Input(project["answer_draft"].S(editors.Count.ToString()),2,2000);
             var key=editors.Count.ToString();
             var photos=images[key]=[];
             editors.Add(box);
@@ -138,6 +138,10 @@ public partial class Shell {
                 H(Btn("选择图片",Pick,"folder-open","bare"),Btn("粘贴截图",()=>{if(!Paste())Notice("剪贴板里没有图片。");},"copy","bare"),
                   Txt("Ctrl + V",12,Muted).Gap(4)));
         }
+        form.Put(Btn("保存文字草稿",()=>{
+            if(images.Values.Any(v=>v.Count>0)){Notice("草稿只保存文字，提交答复时可保存图片。");return;}
+            Act("save_answers",notes:editors.Select((v,i)=>(v,i)).ToDictionary(e=>e.i.ToString(),e=>e.v.Text));
+        },"file-text").Gap(0,8));
         Dialog("架构师需要你确认",form,"提交答复",()=>{
             for(int i=0;i<editors.Count;i++)if(string.IsNullOrWhiteSpace(editors[i].Text)&&images[i.ToString()].Count==0){
                 editors[i].BringIntoView();editors[i].Focus();Notice("请逐项回答，可发图片或选择请架构师建议。");return;

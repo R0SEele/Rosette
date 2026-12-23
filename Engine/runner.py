@@ -29,6 +29,9 @@ def flags():
     path=home/"config.toml"
     config=tomllib.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
     args=["-a","never","--disable","shell_tool","--disable","apps","--disable","plugins","--disable","multi_agent","--disable","multi_agent_v2"]
+    for feature in ("hooks","memories","goals","image_generation","view_image","js_repl"):
+        args.extend(["--disable",feature])
+    args.extend(["-c",'web_search="disabled"'])
     for key in config.get("mcp_servers",{}):
         require(re.fullmatch(r"[\w-]+",key), "发现不兼容的外部工具名称，停止执行")
         args.extend(["-c",f"mcp_servers.{key}.enabled=false"])

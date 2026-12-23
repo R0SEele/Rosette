@@ -1,20 +1,36 @@
 """Opt-in, reproducible checks. Only the desktop can authorize a profile."""
 import hashlib, posixpath, re, tempfile, time
 from pathlib import Path
-import quality
+import quality, tool_profiles as profiles
 from team import require
 
 CPUS=("cortex-m0","cortex-m0plus","cortex-m3","cortex-m4","cortex-m7","cortex-m23","cortex-m33")
-LABELS={"node":"JavaScript 语法","arm":"Arm C 单文件编译","viv":"XSim 行为仿真"}
+LABELS={**profiles.LABELS,"node":"JavaScript 语法","arm":"Arm C 单文件编译","viv":"XSim 行为仿真","multi":"Multisim 原理图与电压仿真"}
 
 def applicable(name,path):
+    if name in profiles.RECIPES:return profiles.applicable(name,path)
     path=path.lower()
+    if name=="multi":return path.endswith(".cir")
     return (path.startswith("firmware/") and path.endswith(".c") if name=="arm"
-            else path.endswith((".js",".mjs",".cjs")) if name=="node" else path.endswith(".v"))
+            else path.endswith((".js",".mjs",".cjs")) if name=="node" else path.endswith((".v",".sv")))
 
 def policy(p,selected):
     require(isinstance(selected,dict) and set(selected)<=LABELS.keys(),"未知的验收检查")
+    import multisim
+    if multisim.requested(p) and any(applicable("multi",k) for t in p["nodes"][1:-1] for k in t["paths"]):
+        require("multi" in selected,"已选用 Multisim，请确认仿真条件")
+    selected=selected.copy()
     for key,value in selected.items():
+        if key in profiles.RECIPES:
+            eligible=[name for t in p["nodes"][1:-1] for name in t["paths"] if applicable(key,name)]
+            choices=eligible if value is True else value
+            require(isinstance(choices,list) and 1<=len(choices)<=32 and all(k in eligible for k in choices)
+                    and len(set(choices))==len(choices),"请选择本轮对应输入 · "+LABELS[key])
+            selected[key]=[name for name in eligible if name in choices]
+            continue
+        if key=="multi":
+            selected[key]=multisim.policy(p,value)
+            continue
         require(value in CPUS if key=="arm" else value is True,"请核对验收选项及处理器内核")
         require(any(applicable(key,path) for t in p["nodes"][1:-1] for path in t["paths"]),"本轮没有对应源文件 · "+LABELS[key])
     return selected.copy()
@@ -22,11 +38,15 @@ def policy(p,selected):
 def label(key,setting):
     return LABELS[key]+(" · "+setting if key=="arm" else "")
 
-def verified(p,key):
+def verified(p,key,revision=None):
     proof=p.get("validation",{})
     entry=proof.get("evidence",{}).get(key,{})
+    if key in profiles.RECIPES:
+        selected=p["required_checks"][key]
+        results=entry.get("results",[])
+        if not isinstance(selected,list) or selected!=[r.get("path") for r in results] or entry.get("count")!=len(results) or any(r.get("exit")!=0 for r in results):return False
     return (entry.get("passed") is True and entry.get("setting")==p["required_checks"][key]
-            and entry.get("count",0)>0 and proof.get("revision")==quality.fingerprint(p))
+            and entry.get("count",0)>0 and proof.get("revision")== (quality.fingerprint(p) if revision is None else revision))
 
 def prepare(name,files,mapping):
     # Rebuild a closed include tree with generated names. Leave only known compiler headers.
@@ -57,7 +77,7 @@ def run(p,tools,token,notify,proof,partial=False):
     from verification import command,issue
     files=quality.files_of(p)
     for key,setting in p.get("required_checks",{}).items():
-        if key=="viv":continue
+        if key not in ("node","arm"):continue
         units=[name for name in files if applicable(key,name)]
         if partial and not units:continue
         title=label(key,setting)

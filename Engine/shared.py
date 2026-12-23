@@ -81,7 +81,7 @@ def snapshot(p):
             if not t["paths"] or t["state"]!="done":continue
             for f in t["result"]["files"]:
                 path=f["path"]
-                require(path in t["paths"] and path.startswith(t["role"]+"/"),"工程文件归属不一致")
+                require(path in t["paths"] and (path.startswith(t["role"]+"/") or path in p.get("intake",{}).get("digests",{})),"工程文件归属不一致")
                 put(stage,path,f["content"])
                 index[path]=dict(task=t["id"],edition=t.get("edition",1),sha256=digest(f["content"]))
         put(stage,"Rosette.json",json.dumps(dict(version=seq,files=index),ensure_ascii=False,indent=2))
@@ -229,9 +229,10 @@ INTEGER=dict(type="integer")
 def spec(name,description,**args):
     return dict(type="function",name=name,description=description,inputSchema=obj(**args))
 TOOLS=[
+    spec("rosette_search","在已授权工程副本中按字面值或符号搜索，返回文件、行号、匹配片段与偏移。",query=S),
     spec("rosette_read","读取本轮工程文件。offset 从 0 开始，按 Unicode 字符计，每次最多 12000 字。",path=S,offset=INTEGER),
     spec("rosette_write","只改本人文件。指定字符 offset 及替换字符数 remove。空文件从 0 开始，追加时 offset 等于已有长度，remove 为 0。",path=S,offset=INTEGER,remove=INTEGER,content=S),
-    spec("rosette_check","mode 填 static 核对文件，local 运行已选的 Arm C 或 JS 检查，xsim 运行已授权的独立 Verilog 自检。",mode=S)
+    spec("rosette_check","mode 填 static 核对文件，local 运行已选的 Arm C 或 JS 检查，engineering 对本人文件执行派工已选的工程软件操作并返回结果，xsim 运行已授权的独立 Verilog 自检，multisim 运行已授权的本人电路仿真并回读原理图。",mode=S)
 ]
 
 class Copy:
@@ -247,6 +248,7 @@ class Copy:
         self.checks=[]
         self.calls=0
         self.simulations=0
+        self.circuits=0
         self.probes=0
         for path,body,t in validate_snapshot(p,parents(p,n)):
             self.owners[path]=t["id"]
@@ -264,6 +266,17 @@ class Copy:
         require(not self.token.is_set() and self.calls<=200,"本轮已停止或达到工具调用上限")
         require(isinstance(args,dict),"工具参数无效")
         if name=="rosette_check":return self.check(args["mode"])
+        if name=="rosette_search":
+            keyword=text(args["query"],120)
+            hits=[]
+            for path,body in self.files.items():
+                start=0
+                for no,line in enumerate(body.splitlines(keepends=True),1):
+                    if keyword.casefold() in line.casefold():
+                        hits.append(dict(path=path,line=no,offset=start,text=line[:200].rstrip()))
+                        if len(hits)>=60:return dict(matches=hits,truncated=True)
+                    start+=len(line)
+            return dict(matches=hits,truncated=False)
         path=args["path"]
         offset=args["offset"]
         require(type(offset) is int and 0<=offset<=len(self.files.get(path,"")),"文件位置无效")
@@ -296,10 +309,22 @@ class Copy:
         return dict(path=path,length=len(updated))
     def check(self,mode):
         import verification
-        require(mode in ("static","xsim","local"),"仅支持 static、local 和 xsim")
+        require(mode in ("static","xsim","local","multisim","engineering"),"仅支持 static、local、xsim、multisim 和 engineering")
         tasks=[*parents(self.p,self.n),dict(self.n,result=dict(files=self.outputs()))]
         project=dict(self.p,nodes=[self.p["nodes"][0],*tasks,self.p["nodes"][-1]],repair={})
         proof=verification.static(project)
+        if mode=="multisim":
+            import multisim
+            settings=self.p.get("required_checks",{}).get("multi",{})
+            require(set(settings).intersection(self.n["paths"]) and self.circuits<2,"没有获准运行的本人电路，或本轮已仿真两次")
+            self.circuits+=1
+            multisim.verify(project,self.tools,self.token,self.notify,proof,owner=self.n)
+        if mode=="engineering":
+            import workbench
+            require(self.probes<3 and set(self.p.get("required_checks",{}))&workbench.OUTPUTS.keys(),"未选择工程软件操作或本轮已检查三次")
+            self.probes+=1
+            workbench.verify(project,self.tools,self.token,self.notify,proof,owner=self.n)
+            require(proof.get("evidence"),"请先写入已获授权的本人输入文件")
         if mode=="local":
             import probes
             require(self.probes<3 and set(self.p.get("required_checks",{}))&{"node","arm"},"未选本机检查或本轮已检查三次")

@@ -7,16 +7,22 @@ public partial class Shell {
     JsonArray nodes=>project.A("nodes");
     IEnumerable<JsonNode> workers=>nodes.Where(n=>n.A("paths").Count!=0);
     static string Join(IEnumerable<string> xs)=>string.Join("、",xs.Where(s=>!string.IsNullOrWhiteSpace(s)));
-    void Act(string op,string task="",string note="",object notes=null,string[] affected=null,JsonNode item=null,object images=null,bool? localTools=null,bool collaboration=false,object dependencies=null,bool compatibility=false,string scope=null,object requiredChecks=null){
+    void Act(string op,string task="",string note="",object notes=null,string[] affected=null,JsonNode item=null,object images=null,bool? localTools=null,bool collaboration=false,object dependencies=null,bool compatibility=false,string scope=null,object requiredChecks=null,bool runtime=false){
         var key=item==null?pid:item.S("id");
         var rev=item==null?revision:item.I("rev");
         Run(async()=>{
-            var payload=new{op,id=key,rev,task,note,notes,affected,collaboration,dependencies,compatibility,scope,required_checks=requiredChecks,images=images??new{},confirmed=op=="purge",run_tools=localTools??project.B("run_tools")};
+            var payload=new{op,id=key,rev,runtime,confirmed_runtime=runtime,task,note,notes,affected,collaboration,dependencies,compatibility,scope,required_checks=requiredChecks,images=images??new{},confirmed=op=="purge",run_tools=localTools??project.B("run_tools")};
             try{
                 if(images!=null)await Task.Run(()=>engine.Call("action",payload));
                 else await engine.Call("action",payload);
             }
-            catch{if(op!="answer"){Dismiss();await Refresh();}throw;}
+            catch{
+                if(op=="approve"&&requiredChecks is Dictionary<string,object> checks&&checks.ContainsKey("multi")){
+                    var current=await engine.Call("state?id="+key);
+                    if(current["project"].I("rev")==rev)throw;
+                }
+                if(op!="answer"){Dismiss();await Refresh();}throw;
+            }
             Dismiss();ClearSkillEdits();
             if(op=="trash"&&key==pid){page="home";await Refresh(true,"");}
             else if(op=="restore"){page="flow";await Refresh(true,key);}
@@ -68,6 +74,12 @@ public partial class Shell {
             Label("验收要求"),Fold(project.S("acceptance"),200),
             Label("接口约定"),Fold(project.S("contract"),200),
             Section("模块、模型与交付文档",DesignSummary()).Gap(0,12));
+        var allowRun=Check("允许本机运行此工程的测试入口",false);
+        if(project.A("cases").Count>0){
+            p.Put(Section("固定输入与预期结果",CasesView(),true).Gap(0,14),
+                Box(V(allowRun,Desc("仅限可信源码。将以当前账户权限执行，独立临时目录不能隔离系统资源。授权持续 2 小时，适用于本轮自动返工。")),Paper,12,8,Line).Gap(0,10));
+        }
+        p.Put(Section("逐项验收与接口",CriteriaView(false)).Gap(0,12));
         p.Put(Box(V(shared,Desc("每人只改自己的副本。下游先读前置文件，有疑问先向原作者核实。"),
             Txt("快照存入工作区 RosetteProjects，会话由本机 Codex 保存。关闭后按文件分批交付。",13,Muted,false,true)),Paper,14,9,Line).Gap(0,12));
         var local=Check("允许本机运行 XSim 和高云构建",!project.B("adopted"));
@@ -75,14 +87,14 @@ public partial class Shell {
         var paths=workers.SelectMany(n=>n.Keys("paths")).Select(k=>k.ToLowerInvariant()).ToList();
         bool c=paths.Any(k=>k.StartsWith("firmware/")&&k.EndsWith(".c"));
         bool js=paths.Any(k=>k.EndsWith(".js")||k.EndsWith(".mjs")||k.EndsWith(".cjs"));
-        bool verilog=paths.Any(k=>k.EndsWith(".v"));
+        bool verilog=paths.Any(k=>k.EndsWith(".v")||k.EndsWith(".sv"));
         var cpu=Select(new[]{("","不要求编译")}.Concat(new[]{"m0","m0plus","m3","m4","m7","m23","m33"}.Select(k=>("cortex-"+k,"Cortex-"+k.ToUpperInvariant().Replace("PLUS","+")))),project["required_checks"].S("arm")).Wide(162);
         cpu.Tag="arm-target";
         var syntax=Check("要求通过 JavaScript 语法检查",project["required_checks"].B("node"));
         var sim=Check("要求 XSim 测试台全部通过",project["required_checks"].B("viv"));
         void Option(string key,string title,FrameworkElement input){
             var path=meta["checks"].S(key);
-            p.Put(Row(null,input.Mid(),Ui.Tag(path==""?title+" 未检测到":title+" 已就绪",path!="").Hint(path)).Gap(0,10));
+            p.Put(Row(null,input.Mid(),Ui.Tag(path==""?title+" 未检测到":title+" 已发现",path!="").Hint(path)).Gap(0,10));
         }
         p.Put(Label("自动检查与修复"),Desc("发现错误会交回负责人，最多自动修复 5 轮。仅重做受影响的任务。"));
         if(c||js||hdl)p.Put(Desc("选定的必检项缺少工具或未通过时，项目无法验收。请只启用可信工具。"));
@@ -91,6 +103,48 @@ public partial class Shell {
             p.Put(Desc("按指定内核逐个编译 C 文件。链接、生成固件和烧录需另行完成。"));
         }
         if(js)Option("node","Node.js",syntax);
+        var engineering=new Dictionary<string,List<(string path,CheckBox option)>>();
+        foreach(var (key,profile) in meta.Map("profiles")){
+            var inputs=workers.SelectMany(t=>t.Keys("paths")).Where(path=>profile.Keys("suffixes").Any(s=>path.EndsWith(s,StringComparison.OrdinalIgnoreCase))).ToList();
+            var tool=meta["tools"][profile.S("parent")!=""?profile.S("parent"):key];
+            var requested=project.A("modules").Any(m=>tool.Keys("aliases").Append(tool.S("name")).Contains(m.S("tool"),StringComparer.OrdinalIgnoreCase));
+            if(inputs.Count==0){
+                if(requested&&profile.A("suffixes").Count>0)p.Put(Txt(tool.S("name")+" 未匹配到 "+Join(profile.Keys("suffixes"))+"，本轮不会执行「"+profile.S("title")+"」。如需自动执行，请重新规划。",13,Wine,false,true).Gap(0,8));
+                continue;
+            }
+            bool unique=inputs.Any(name=>meta.Map("profiles").Count(x=>x.Value.Keys("suffixes").Any(s=>name.EndsWith(s,StringComparison.OrdinalIgnoreCase)))==1);
+            bool specialized=key is not ("py" or "mat" or "spice");
+            var status=Ui.Tag(profile.S("status"),profile.B("ready"));
+            var panel=V(Row(null,Txt(profile.S("title")+"    ·    "+tool.S("name"),14,Ink,true,true),status),
+                Desc(profile.S("detail")),profile.B("ready")?null:Txt("缺少组件，勾选后会暂停验收。请在软件支持页配置。",12,Wine,false,true));
+            engineering[key]=new();
+            foreach(var input in inputs){
+                bool selected=project["required_checks"].Keys(key).Contains(input)||(!project.B("adopted")&&(requested||specialized&&unique&&profile.B("ready")));
+                var option=Check(Brief(input,56),selected).Hint(input);
+                option.Tag="tool-"+key;
+                engineering[key].Add((input,option));
+                panel.Put(option.Gap(0,6));
+            }
+            p.Put(Box(panel,Paper,12,8,Line).Gap(0,9));
+        }
+        var circuits=workers.SelectMany(t=>t.Keys("paths").Where(k=>k.EndsWith(".cir",StringComparison.OrdinalIgnoreCase))
+            .Select(path=>(path,proposal:t["circuit_proposal"]))).ToList();
+        var tests=new Dictionary<string,Func<object>>();
+        var required=project.A("modules").Any(m=>m.S("tool").Contains("multisim",StringComparison.OrdinalIgnoreCase));
+        bool named=project.S("goal").Contains("multisim",StringComparison.OrdinalIgnoreCase);
+        var multi=Check("运行 Multisim 并核对电压",required||(!project.B("adopted")&&named)||project["required_checks"]?["multi"]!=null);
+        if(circuits.Count>0){
+            multi.IsEnabled=!required;
+            Option("multi","Multisim 接口",multi);
+            var panel=V(Desc("本机生成 .ms14 并检查引脚，按以下条件独立复测。超出范围会自动退回，缺少工具时暂停验收。"));
+            foreach(var item in circuits){
+                var profile=VoltageTest(project["required_checks"]?["multi"]?[item.path]??item.proposal,circuit:item.path);
+                tests[item.path]=profile.read;
+                panel.Put(Box(V(Mono(item.path),profile.view),Paper,12,9,Line).Gap(0,6));
+            }
+            void ToggleTests()=>panel.Visibility=multi.IsChecked==true?Visibility.Visible:Visibility.Collapsed;
+            multi.Click+=(_,_)=>ToggleTests();ToggleTests();p.Put(panel);
+        }
         if(hdl){
             p.Put(local.Gap(0,10),Desc("仅处理受支持的工程。高云位流和时序需人工核对，软件不会烧录开发板。"));
             if(verilog)Option("viv","XSim",sim);
@@ -99,11 +153,21 @@ public partial class Shell {
         }
         Dictionary<string,object> Required(){
             var checks=new Dictionary<string,object>();
+            foreach(var (key,choices) in engineering){
+                var selected=choices.Where(x=>x.option.IsChecked==true).Select(x=>x.path).ToArray();
+                if(selected.Length>0)checks[key]=selected;
+            }
             if(c&&cpu.Key()!="")checks["arm"]=cpu.Key();
             if(js&&syntax.IsChecked==true)checks["node"]=true;
             if(verilog&&sim.IsChecked==true)checks["viv"]=true;
+            if(tests.Count>0&&multi.IsChecked==true)checks["multi"]=tests.ToDictionary(k=>k.Key,k=>k.Value());
             return checks;
         }
+        var readiness=V();
+        p.Put(Row(null,Label("环境核对"),Btn("检查所选环境",()=>Run(async()=>{
+            var report=await engine.Call("preflight",new{id=pid,rev=revision,required_checks=Required(),run_tools=hdl&&local.IsChecked==true});
+            readiness.Children.Clear();readiness.Put(EnvironmentReport(report));readiness.BringIntoView();
+        }),"refresh-cw")),readiness);
         var enabled=data.A("items").Where(s=>s.B("enabled")).ToList();
         var summary=Join(enabled.Select(s=>s.S("title")+(s.S("source")=="official"&&s.S("status")=="missing"?"（联网下载）":"")));
         p.Put(Label("本轮技能"),Desc(summary==""?"未选择技能":summary));
@@ -128,7 +192,7 @@ public partial class Shell {
         var submit=Btn("查看技能选择",()=>{Dismiss();Go("skills");},"puzzle","bare");
         p.Put(Row(null,Desc(project.B("skill_auto")?"派工前自动安装已选技能，部分技能需联网下载。":"派工前检查所选技能，缺失时会停止派工。"),submit).Gap(0,12));
         Dialog("确认分工与交付",p,"确认派工",()=>Act("approve",notes:editors.ToDictionary(e=>e.Key,e=>e.Value.Text),localTools:hdl&&local.IsChecked==true,requiredChecks:Required(),
-            collaboration:shared.IsChecked==true,dependencies:extra.ToDictionary(k=>k.Key,k=>k.Value.Where(x=>x.Value.IsChecked==true).Select(x=>x.Key).ToArray())),700,"play");
+            runtime:allowRun.IsChecked==true,collaboration:shared.IsChecked==true,dependencies:extra.ToDictionary(k=>k.Key,k=>k.Value.Where(x=>x.Value.IsChecked==true).Select(x=>x.Key).ToArray())),700,"play");
     }
     void Improve(){
         var note=Input("",5,2000);
@@ -187,11 +251,38 @@ public partial class Shell {
         var docs=SelectedDocuments(project).ToList();
         var p=V(PageHead("交付文件",project.S("title"),H(Btn("选择文档",EditDocuments,"file-text"),
             ready?Btn(project["quality"].B("can_accept")?"导出 ZIP":"导出草稿",Export,"file-down","primary").Gap(9):null)));
-        p.Put(DiagnosticStrip().Gap(0,0,0,14));
+        p.Put(ProductStatus(),DiagnosticStrip().Gap(0,0,0,14));
         if(ready)p.Put(Row(null,Desc(project.S("delivery")==""?"当前选择尚未保存到工作区":project.S("delivery")),
             H(project.S("delivery")==""?null:Btn("打开目录",()=>Reveal(project.S("delivery")),"folder-open"),Btn("另存一份",()=>Run(async()=>{
                 await engine.Call("publish",new{id=pid});await Refresh();Notice("新副本已保存到产品工作区。");
             }),"copy").Gap(8))).Gap(0,0,0,17));
+        var evidence=project["validation"]?["evidence"]?["multi"];
+        if(ready&&evidence.B("passed")){
+            p.Put(Label("Multisim 原理图与仿真数据"),Rule());
+            int i=0;
+            foreach(var unit in evidence.A("results")){
+                var dir="Multisim/"+(++i).ToString("D2");
+                var output=project.S("delivery");
+                var file=Path.Combine(output,dir,"circuit.ms14");
+                p.Put(ListItem("activity",dir+"/circuit.ms14",unit.S("path")+"   ·   "+unit.S("summary"),
+                    H(Btn("查看仿真",()=>Dialog("仿真结果",SimulationResult(unit),width:640),"activity"),
+                      output==""?null:Btn("打开原理图",()=>Launch("multi",file),"arrow-up-right","rose").Gap(7))));
+            }
+        }
+        var results=project["validation"].Map("evidence").Where(e=>e.Value.B("passed")&&meta["profiles"]?[e.Key].A("suffixes").Count>0).ToList();
+        if(ready&&results.Count>0){
+            p.Put(Label("工程工具输出"),Rule());
+            foreach(var (key,entry) in results){
+                int index=0;
+                foreach(var unit in entry.A("results")){
+                    var folder=Path.Combine("Engineering",key,(++index).ToString("D2"));
+                    string dest=project.S("delivery")==""?Path.Combine(workspace,unit.S("folder")):Path.Combine(project.S("delivery"),folder);
+                    var items=unit.Map("hashes").Select(i=>i.Key).Where(s=>s!="verification.json").ToList();
+                    string title=meta["profiles"][key].S("title")+"    ·    "+unit.S("path");
+                    p.Put(ListItem("file-code-2",title,unit.S("summary")+(items.Count==0?"":"\n"+Join(items)),Btn("结果目录",()=>Reveal(dest),"folder-open")));
+                }
+            }
+        }
         p.Put(Label("交付文档  ·  "+docs.Count+" 份"),Rule());
         if(docs.Count==0)p.Put(Desc("本轮只交付工程文件。可在右上角选择所需文档。").Gap(0,12));
         foreach(var (id,layout) in docs){

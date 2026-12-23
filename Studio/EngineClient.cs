@@ -92,10 +92,12 @@ internal sealed class Scheduler(EngineClient service) {
             Done=j.A("nodes").Where(n=>n.S("state")=="done").Select(n=>n.S("id")).ToHashSet(),
             Nodes=j.A("nodes")
         }).ToList();
-        int free=3-jobs.Sum(j=>j.Active);
+        int capacity=queue.Select(j=>j.I("capacity")).DefaultIfEmpty(3).Max();
+        if(capacity<1)capacity=3;
+        int free=capacity-jobs.Sum(j=>j.Active);
         var ready=jobs.Select(j=>j.Nodes.Where(n=>n.S("state")=="pending" && n.Keys("depends").All(j.Done.Contains))
               .Take(j.Status is "working" or "planning"?Math.Max(0,j.Limit-j.Active):0).ToList()).ToArray();
-        for(int pass=0;pass<3&&free>0;pass++){
+        for(int pass=0;pass<capacity&&free>0;pass++){
             for(int k=0;k<jobs.Count&&free>0;k++){
                 int i=(k+start)%jobs.Count;
                 if(pass>=ready[i].Count)continue;

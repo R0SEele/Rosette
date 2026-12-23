@@ -4,15 +4,20 @@ from pathlib import Path, PurePosixPath
 from xml.etree import ElementTree as ET
 from team import require, text, ROLES, S, obj
 
-TARGETS={"source":"源码与文档","native":"高云原生工程","flash":"高云工程与 .fs 位流"}
+import delivery
+from delivery import TARGETS
 
 def gowin(p):
     return "gowin" in [p.get("platform"),*p.get("secondary",[])] or any(m.get("family")=="gowin" for m in p.get("modules",[]))
 
 def target(p):
+    if any("target" in m for m in p.get("modules",[])):
+        scopes=delivery.scopes(p)
+        return next((m["target"] for m in scopes if m["family"]=="gowin"),scopes[0]["target"])
     level=p.get("target","auto")
     if level=="auto":return "flash" if gowin(p) else "source"
-    require(level in TARGETS and (level=="source" or gowin(p)),"原生工程和 .fs 验收选项需要高云 FPGA 模块")
+    require(level in TARGETS,"交付目标无效")
+    require(level not in ("native","flash") or gowin(p),"高云原生工程和 .fs 验收选项需要高云 FPGA 模块")
     return level
 
 def files_of(p):
@@ -40,6 +45,19 @@ def pins(k,s):
 def clock(k,s):
     return k.lower().endswith(".sdc") and s and re.search(r"(?im)^\s*create_clock\b[^#\n]*?-period\s+0*[1-9]\d*(?:\.\d+)?(?:\s|$)",s)
 
+def flash_modules(p):
+    return [m for m in delivery.scopes(p) if m["family"]=="gowin" and m["target"]=="flash"]
+
+def module_builds(p):
+    modules=flash_modules(p)
+    if len(modules)==1 and p.get("build"):return {modules[0]["id"]:p["build"]}
+    return {m["id"]:p["builds"][m["id"]] for m in modules if m["id"] in p.get("builds",{})}
+
+def pending_builds(p,revision=None):
+    rev=revision or fingerprint(p)
+    done=module_builds(p)
+    return [m for m in flash_modules(p) if done.get(m["id"],{}).get("revision")!=rev]
+
 def inspect(p,files=None,review=None,external=False):
     if files is None:files=files_of(p)
     if review is None:review=next((n.get("result") for n in p["nodes"] if n.get("id",n.get("role"))=="review"),None) or {}
@@ -49,45 +67,113 @@ def inspect(p,files=None,review=None,external=False):
     checks=[]
     def add(label,ok,fix,required=True):
         checks.append(dict(label=label,ok=bool(ok),fix=fix,required=required))
-    if gowin(p):
-        native=level!="source"
-        add("设计源码",any(k.lower().endswith((".v",".sv",".vhd",".vhdl")) and v and not re.search(r"(^|/)(tb/|tb_)",k,re.I) for k,v in files.items()),"补充 HDL 设计源码，测试台单独管理。")
-        add("器件与工程引用 · .gprj",any(check_project(k,v,files) for k,v in files.items() if k.lower().endswith(".gprj")),
+    revision=delivery.signature(p,files) if not external else ""
+    modules,module_checks=delivery.inspect(p,files,external,revision)
+    original_files=files
+    gowin_modules=[m for m in modules if m["family"]=="gowin"]
+    builds=module_builds(p) if not external else {}
+    missing_fs=False
+    for m in gowin_modules:
+        start=len(checks)
+        multi=len(gowin_modules)>1
+        prefix=m["id"]+" "+m["name"]+" · " if multi else ""
+        files=delivery.scope_files(p,m,original_files) if multi or any(t.get("module") for t in p["nodes"]) else original_files
+        native=m["target"]!="source"
+        bit=m["target"]=="flash"
+        add(prefix+"设计源码",any(k.lower().endswith((".v",".sv",".vhd",".vhdl")) and v and not re.search(r"(^|/)(tb/|tb_)",k,re.I) for k,v in files.items()),"补充 HDL 设计源码，测试台单独管理。")
+        add(prefix+"器件与工程引用 · .gprj",any(check_project(k,v,files) for k,v in files.items() if k.lower().endswith(".gprj")),
             "用完整料号新建工程，引用设计源码、引脚和时钟约束，排除测试台。核对板级顶层与外设接口。",native)
-        add("引脚约束 · .cst",any(pins(k,v) for k,v in files.items()),"按同版原理图核对引脚、电压和端口，补充 IO_LOC。",native)
-        add("时钟约束 · .sdc",any(clock(k,v) for k,v in files.items()),"需要带有效周期的 create_clock。注释或占位文件不计入。",native)
-        has_fs=any(k.lower().endswith(".fs") and v for k,v in files.items()) if external else bool(p.get("build"))
-        add("位流 · .fs",has_fs,"在高云工具中完成综合、布局布线和位流生成，核对本轮输出。",level=="flash")
-        add("构建及时序报告",bool(p.get("build")) if not external else any(k.lower().endswith((".tr.html",".tr.txt",".rpt")) and v for k,v in files.items()),
-            "需核对本轮构建与时序报告。文件存在不代表时序达标。",level=="flash")
+        add(prefix+"引脚约束 · .cst",any(pins(k,v) for k,v in files.items()),"按同版原理图核对引脚、电压和端口，补充 IO_LOC。",native)
+        add(prefix+"时钟约束 · .sdc",any(clock(k,v) for k,v in files.items()),"需要带有效周期的 create_clock。注释或占位文件不计入。",native)
+        if external:
+            path_prefix=("build/"+m["id"]+"/") if len(flash_modules(p))>1 else "build/"
+            outputs={k:v for k,v in original_files.items() if k.startswith(path_prefix) or (not multi and not k.startswith("build/"))}
+            has_fs=any(k.lower().endswith(".fs") and v for k,v in outputs.items())
+            timing=any(k.lower().endswith((".tr.html",".tr.txt",".rpt",".txt",".html")) and v and
+                       (not isinstance(v,str) or re.search("timing|slack|setup|hold",v,re.I)) for k,v in outputs.items())
+        else:
+            has_fs=timing=bool(builds.get(m["id"],{}).get("revision")==revision)
+        missing_fs|=bool(bit and not has_fs)
+        add(prefix+"位流 · .fs",has_fs,"在高云工具中完成综合、布局布线和位流生成，核对本轮输出。",bit)
+        add(prefix+"构建及时序报告",timing,"需核对本轮构建与时序报告。文件存在不代表时序达标。",bit)
+        for i,check in enumerate(checks[start:]):check.update(module=m["id"],category="native" if i<4 else "build")
+        misses=[c["label"].removeprefix(prefix) for c in checks[start:] if c["required"] and not c["ok"]]
+        m.update(verified=not misses and not external,detail="缺少 "+"、".join(misses) if misses else "已核对"+m["label"] if not external else "外部包，来源待核实")
+    files=original_files
+    checks+=module_checks
     if not external and p.get("required_checks"):
         import probes
         for key,setting in p["required_checks"].items():
-            add(probes.label(key,setting),probes.verified(p,key),"需要本轮源文件的实际验证结果。请核对工具后重试。")
+            add(probes.label(key,setting),probes.verified(p,key,revision),"需要本轮源文件的实际验证结果。请核对工具后重试。")
             checks[-1]["tool"]=key
+    import contracts
+    trace=contracts.evaluate(p,files,review,revision)
+    if trace["total"]:
+        checks.append(dict(label=trace["summary"],ok=trace["can_accept"],
+                           fix="逐项补齐需求负责人、交付文件和独立验证证据。",required=trace["strict"],tool="requirements"))
+    if not external and p.get("interfaces"):
+        proof=p.get("validation",{})
+        links=proof.get("interfaces",[]) if proof.get("revision")==revision else []
+        add("跨模块接口",len(links)==len(p["interfaces"]) and all(x["ok"] for x in links),"按双方真实文件和单位复验。")
+    if p.get("contract_gaps"):add("已删除任务的需求",False,"请重新规划，将未覆盖的需求分配给新的负责人。")
+    if not external and p.get("validation",{}).get("revision") and p["validation"]["revision"]!=revision:
+        add("当前构建版本",False,"工程内容或配置变化，需重新运行验收。")
     missing=[x["label"] for x in checks if x["required"] and not x["ok"]]
     review_label="审查通过" if passed else "审查未通过" if review.get("passed") is False or issues else "暂无审查结论"
     if issues:review_label+=f" · {len(issues)} 项问题"
-    if gowin(p) and not has_fs:review_label+=" · 缺少 .fs" if level=="flash" else " · 未含位流"
+    if missing_fs:review_label+=" · 缺少 .fs"
     elif missing:review_label+=f" · 缺 {len(missing)} 项"
     elif external and gowin(p):review_label+=" · 构建来源未核实"
-    if p.get("hold") and passed:review_label="待核对构建" if p["hold"]["kind"]=="build" else "验证未完成"
-    return dict(level=level,target=TARGETS[level],checks=checks,missing=missing,passed=passed,summary=review_label,
-                issues=issues,pending=review.get("pending",""),external=external,can_accept=passed and not missing and not external and not p.get("hold"))
+    if p.get("hold") and passed and not missing:review_label="待核对构建" if p["hold"]["kind"]=="build" else "验证未完成"
+    proof=p.get("validation",{})
+    stages=stage_report(p,modules,passed,proof,external,revision)
+    return dict(level=level,target=TARGETS[level] if len(modules)<2 else "按模块交付 · "+str(len(modules))+" 项",
+                checks=checks,missing=missing,passed=passed,summary=review_label,modules=modules,stages=stages,
+                revision=revision,
+                issues=issues,pending=review.get("pending",""),external=external,requirements=trace,
+                can_accept=passed and not missing and not external and not p.get("hold"))
+
+def stage_report(p,modules,passed,proof,external,revision):
+    workers=[t for t in p.get("nodes",[]) if t.get("paths")]
+    done=sum(t.get("state")=="done" for t in workers)
+    stages=[dict(key="tasks",label="任务提交",status=f"{done}/{len(workers)}"),dict(key="review",label="独立审查",status="外部记录" if external else "通过" if passed else "待通过")]
+    valid=not external and proof.get("revision")==revision
+    for key,label,levels in (("build","构建",("flash","firmware","fpga","pcb","cad")),("simulation","仿真",("simulation",)),("runtime","运行",("software","deployable"))):
+        scope=[m for m in modules if m["target"] in levels]
+        ok=scope and all(m["verified"] for m in scope)
+        wanted=bool(scope)
+        if key=="simulation" and {"viv","multi"}&set(p.get("required_checks",{})):
+            wanted=True
+            ok=(not scope or ok) and all(proof.get("evidence",{}).get(k,{}).get("passed") for k in ("viv","multi") if k in p["required_checks"])
+        if key=="runtime" and p.get("cases"):
+            wanted=True
+            ok=(not scope or ok) and len(proof.get("runtime",[]))==len(p["cases"]) and all(t["passed"] for t in proof["runtime"])
+        stages.append(dict(key=key,label=label,status="未要求" if not wanted else "通过" if valid and ok else "待验证"))
+    device=[r for r in p.get("requirements",[]) if r.get("method")=="device"]
+    checked=valid and all(p.get("observations",{}).get(r["id"],{}).get("revision")==proof["revision"] and
+                          p["observations"][r["id"]].get("passed") for r in device)
+    stages.append(dict(key="device",label="实物",status="未要求" if not device else "人工实测" if checked else "待实测"))
+    return stages
 
 def fingerprint(p):
-    return hashlib.sha256(json.dumps(files_of(p),sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+    return delivery.signature(p,files_of(p))
 
 def artifact_files(p):
-    """Only user-selected workspace files can enter an export. Recheck after every change."""
-    build=p.get("build")
-    if not build:return {}
-    require(build["revision"]==fingerprint(p),"源码已变化，请重新构建")
-    result={}
-    for item in build["items"]:
-        raw=read_artifact(p,item["path"])
-        require(hashlib.sha256(raw).hexdigest()==item["digest"],"位流或报告已变化，请重新关联")
-        result["build/"+Path(item["path"]).name]=raw
+    """Recheck tool outputs against the exact source revision before export or acceptance."""
+    import multisim
+    import workbench
+    result=delivery.artifacts(p)
+    result.update(multisim.artifacts(p))
+    result.update(workbench.artifacts(p))
+    builds=module_builds(p)
+    revision=fingerprint(p)
+    for module,build in builds.items():
+        require(build["revision"]==revision,"源码已变化，请重新构建")
+        prefix=("build/"+module+"/") if len(flash_modules(p))>1 else "build/"
+        for item in build["items"]:
+            raw=read_artifact(p,item["path"])
+            require(hashlib.sha256(raw).hexdigest()==item["digest"],"位流或报告已变化，请重新关联")
+            result[prefix+Path(item["path"]).name]=raw
     return result
 
 def read_artifact(p,name):
@@ -100,10 +186,18 @@ def negative_timing(report):
     plain=re.sub("<[^>]+>"," ",report)
     return bool(re.search(r"(?i)\b(?:slack\s*[:=]?\s*-\d|timing constraints (?:are )?not met|slack\s*\(violated\))",plain))
 
+def timing_pass(report):
+    plain=re.sub("<[^>]+>"," ",report)
+    return not negative_timing(plain) and bool(re.search(
+        r"(?i)\b(?:timing (?:constraints (?:are )?)?(?:met|passed)|slack\s*(?:\(met\)|[:=]?\s*\+?\d)|WNS\s*[:=]\s*\+?\d)",plain))
+
 def attach(p,d):
-    require(d.get("confirmed") is True and p["status"]=="ready" and d.get("rev")==p["rev"] and target(p)=="flash","请确认当前审查版本和构建来源")
+    require(d.get("confirmed") is True and p["status"]=="ready" and d.get("rev")==p["rev"] and flash_modules(p),"请确认当前审查版本和构建来源")
+    choices=flash_modules(p)
+    module=d.get("module") or (choices[0]["id"] if len(choices)==1 else "")
+    require(module in {m["id"] for m in choices},"请选择此位流对应的模块")
     quality=inspect(p)
-    require(quality["passed"] and all(c["ok"] for c in quality["checks"][:4]),"请先补齐高云原生工程和约束")
+    require(quality["passed"] and all(c["ok"] for c in quality["checks"] if c.get("module")==module and c.get("category")=="native"),"请先补齐高云原生工程和约束")
     items=[]
     for key in ("bitstream","timing"):
         f=Path(d[key])
@@ -113,9 +207,16 @@ def attach(p,d):
         else:
             require(f.suffix.lower() in (".html",".txt",".rpt") and re.search(rb"timing|slack|setup|hold",raw,re.I),"请提供含时序结果的报告")
             require(not negative_timing(raw[:4000000].decode("utf8","replace")),"报告包含时序违例，请先重新构建")
+            if p.get("delivery_strict"):
+                require(timing_pass(raw.decode("utf8","replace")),"缺少明确的时序通过结果或非负 Slack")
         require(f.stat().st_mtime*1000>=max((n.get("finished") or 0 for n in p["nodes"] if n["paths"]),default=0),"文件早于本轮源码，请使用重新构建的结果")
         items.append(dict(path=str(f),digest=hashlib.sha256(raw).hexdigest()))
-    return dict(revision=fingerprint(p),items=items,source="人工核对本轮构建与时序，未验证实机")
+    for other,build in module_builds(p).items():
+        if other!=module and build.get("revision")==quality["revision"]:
+            require(build["items"][0]["digest"]!=items[0]["digest"],"同一位流不能充当两套独立构建")
+    return dict(module=module,revision=quality["revision"],items=items,tool="GOWIN FPGA Designer",
+                tool_version=d.get("tool_version","")[:80] if isinstance(d.get("tool_version",""),str) else "",
+                source="人工核对本轮构建与时序，未验证实机")
 
 def archive(path):
     """Read a single Rosette delivery in memory. No extraction, project import or code execution."""
@@ -138,7 +239,14 @@ def archive(path):
         title=text(meta["project"],160)
         p=dict(title=title,goal=text(meta["goal"],8000),platform=meta.get("platform"),secondary=meta.get("secondary",[]),
                contract=text(meta.get("contract",""),30000,True),acceptance=text(meta.get("acceptance",""),30000,True),
-               target=meta.get("target","auto"),decisions=meta.get("decisions",[]),nodes=[])
+               target=meta.get("target","auto"),delivery_strict=bool(meta.get("delivery_strict",False)),decisions=meta.get("decisions",[]),
+               requirements=meta.get("requirements",[]),requirements_strict=bool(meta.get("requirements_strict",False)),
+               interfaces=meta.get("interfaces",[]),nodes=[])
+        import domains, contracts
+        if "engineering_modules" in meta and meta["engineering_modules"]:
+            p["modules"]=meta["engineering_modules"]
+            domains.normalize(p)
+        require(isinstance(p["decisions"],list) and len(p["decisions"])<=100 and isinstance(meta.get("required_checks",{}),dict),"交付清单结构异常")
         review=meta.get("review") or {}
         issues=review.get("issues",[])
         require(isinstance(issues,list) and len(issues)<=100 and isinstance(review.get("pending",""),str),"审查记录格式错误")
@@ -146,7 +254,12 @@ def archive(path):
             for key in ("task","reason","fix"):text(issue[key],8000)
         for i,m in enumerate(meta["modules"],1):
             require(m["role"] in ROLES and isinstance(m["files"],list) and len(m["files"])<=50 and all(isinstance(x,str) and 0<len(x)<=500 for x in m["files"]),"任务记录异常")
-            p["nodes"].append(dict(id=text(m.get("task",f"T{i}"),20),role=m["role"],paths=m["files"],title=text(m.get("title",""),100,True),depends=m.get("depends")))
+            p["nodes"].append(dict(id=text(m.get("task",f"T{i}"),20),role=m["role"],paths=m["files"],title=text(m.get("title",""),100,True),depends=m.get("depends"),
+                                   module=text(m.get("module",""),8,True),stage=text(m.get("stage",""),40,True),subsystem=text(m.get("subsystem",""),60,True)))
+        require(len({t["id"] for t in p["nodes"]})==len(p["nodes"]),"重复的任务编号")
+        p["requirements"]=contracts.normalize(p["requirements"],p["nodes"],strict=p["requirements_strict"])
+        p["interfaces"]=contracts.interfaces(p["interfaces"],p["nodes"])
+        p["cases"]=contracts.cases(meta.get("cases",[]),p["nodes"],p["requirements"])
         files={}
         budget=5_000_000
         for f in entries:
@@ -159,15 +272,50 @@ def archive(path):
                 with z.open(f) as src:header=src.read(128000)
                 if ext==".fs":value=f.file_size>1024 and bool(re.search(rb"(?m)^[01]{64,}\r?$",header))
                 else:value=bool(re.search(rb"timing|slack|setup|hold",header,re.I))
-            if ext in ".v .sv .vhd .vhdl .vh .cst .sdc .gprj .md .markdown .csv .py .h .c .cpp .rs .ts .js .cjs .mjs .html .htm .css .txt .json .ioc .uvproj .uvprojx .kicad_pro .kicad_sch .kicad_pcb .ewp .xpr .qsf .qpf .dxf".split() and f.file_size<=min(budget,650000):
+            if ext in ".obj .ipynb .m .cir .v .sv .vhd .vhdl .vh .cst .sdc .gprj .md .markdown .csv .py .h .c .cpp .rs .ts .js .cjs .mjs .html .htm .css .txt .json .ioc .uvproj .uvprojx .kicad_pro .kicad_sch .kicad_pcb .ewp .xpr .qsf .qpf .dxf".split() and f.file_size<=min(budget,650000):
                 budget-=f.file_size
                 value=z.read(f).decode("utf-8-sig","replace").replace("\x00","")
             files[name]=value
+        valid=True
         checks=inspect(p,files,review,True)
+        import workbench
+        if set(meta.get("required_checks",{})) & workbench.OUTPUTS.keys():
+            valid=workbench.check_archive(z,base,meta)
+            # Prove archive output hashes for every result before reading diagnostics.
+            for name,digest in meta.get("outputs",{}).items():
+                candidate=base+name if base+name in z.namelist() else name
+                if candidate not in z.namelist() or delivery.sha(z.read(candidate))!=digest:valid=False
+            checks["checks"].append(dict(label="工程工具输出与清单一致",ok=valid,required=True,fix="请重新生成并导出工程文件。"))
+            checks["summary"]+=(" · 工具记录来源未核实" if valid else " · 工程输出缺失或已变化")
+        builds=meta.get("builds",{})
+        if builds:
+            howmany=sum(m.get("family")=="gowin" and m.get("target")=="flash" for m in delivery.scopes(p))
+            for module,build in builds.items():
+                if build.get("revision")!=meta.get("revision") or module not in {m["id"] for m in delivery.scopes(p)}:valid=False
+                prefix="build/"+module+"/" if howmany>1 else "build/"
+                for filename,digest in build.get("files",{}).items():
+                    name=prefix+filename
+                    if name not in meta.get("outputs",{}) or meta["outputs"][name]!=digest:valid=False
+            if set(builds)!={m["id"] for m in delivery.scopes(p) if m["family"]=="gowin" and m["target"]=="flash"}:valid=False
+            checks["checks"].append(dict(label="FPGA 位流与模块配置一致",ok=valid,required=True,
+                                         fix="请为每套目标器件构建并关联独立位流、时序与完整原生报告。"))
+            if not valid:checks["summary"]+=" · FPGA 产物缺失或来源不一致"
+        if "multi" in meta.get("required_checks",{}):
+            import multisim
+            valid=multisim.check_archive(z,base,meta)
+            checks["checks"].append(dict(label="Multisim 文件与清单一致",ok=valid,required=True,fix="请重新生成原理图和仿真数据。"))
+            checks["summary"]+=(" · 仿真来源未核实" if valid else " · 仿真文件缺失或已变化")
         absent=[s for n in p["nodes"] for s in n["paths"] if s not in files]
         if absent:
             checks["checks"].append(dict(label="任务清单",ok=False,required=True,fix="缺少 "+", ".join(absent)[:600]))
             checks["summary"]+=f" · 清单缺 {len(absent)} 份"
+        checks["missing"]=[c["label"] for c in checks["checks"] if c["required"] and not c["ok"]]
+        if meta.get("intake"):
+            require(isinstance(meta["intake"],dict),"导入来源无效")
+            from team import safe_path
+            # Rebuild the permitted names from archive entries, never restore external permissions.
+            p["_intake"]=dict(overview=dict(origin="交付副本",git="",baseline=[],checks=[],entries=[],total=len(files),ignored=0),
+                              digests={safe_path(k):delivery.sha(files[k].encode()) for n in p["nodes"] for k in n["paths"] if isinstance(files.get(k),str)})
         p.update(quality=checks,_files=files)
         return p
 

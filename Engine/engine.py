@@ -1,9 +1,9 @@
 """Small, persistent project scheduler. Every state transition takes the same lock."""
 import copy, io, json, os, re, secrets, threading, time, zipfile, tempfile
-import skillhub, design, quality, repair, verification, batches, shared, sessions, probes
+import skillhub, design, quality, repair, verification, batches, shared, sessions, probes, multisim, contracts, environment
 from pathlib import Path
-import runner
-from team import node, require, text, validate_plan, validate_work, validate_review, WORKERS, ROLES
+import runner, delivery, assurance
+from team import node, require, text, validate_plan, validate_work, validate_review, WORKERS, ROLES, validate_contracts, MAX_TASKS, MAX_PARALLEL, MAX_PATHS, MAX_QUESTIONS
 
 def now(): return int(time.time()*1000)
 
@@ -12,6 +12,29 @@ def log(p, task, msg):
     p["rev"]+=1
     p["events"].insert(0,dict(time=p["updated"],task=task,msg=msg))
     del p["events"][300:]
+
+def usage_summary(p):
+    u=p.get("token_usage",{})
+    used=u.get("input_tokens",0)+u.get("output_tokens",0)
+    limit=p.get("token_budget",0)
+    return dict(used=used,limit=limit,remaining=max(0,limit-used) if limit else None,
+                warning=bool(limit and used>=limit*.8),missing=u.get("missing",0))
+
+def budget_exhausted(p):
+    u=usage_summary(p)
+    return u["limit"] and u["used"]>=u["limit"]
+
+class BudgetPause(ValueError):
+    """Stop before any new model request, even inside a paginated review."""
+
+def local_only(p,key):
+    return key=="review" and not p.get("improvement") and not p.get("budget_hold")
+
+def add_usage(p,n,event):
+    message=event.add_to(p)
+    p.setdefault("turns",[]).append(dict(task=n["id"],role=n["role"],time=now(),model=runner.task_model(p,n),**event.counts))
+    del p["turns"][:-500]
+    return message+(" · 预算已用 80% 以上" if usage_summary(p)["warning"] else "")
 
 def model_settings(data):
     overrides=data.get("role_models",{})
@@ -28,11 +51,16 @@ def draft(data):
     roles=data.get("roles",WORKERS)
     require(isinstance(roles,list) and roles and all(x in WORKERS for x in roles),"至少选择一个专业角色")
     limit=data.get("limit",2)
-    require(type(limit) is int and 1<=limit<=3,"并行上限应为 1 到 3")
+    require(type(limit) is int and 1<=limit<=MAX_PARALLEL,f"并行上限应为 1 到 {MAX_PARALLEL}")
     title=text(data.get("title",""),52,True) or goal.splitlines()[0][:24]
     rules=data.get("rules",{})
     require(isinstance(rules,dict) and set(rules)<=set(ROLES),"角色设置不正确")
     rules={r:text(v,1600,True) for r,v in rules.items() if v}
+    initial_requirements=data.get("requirements",[])
+    require(isinstance(initial_requirements,list),"需求验收表格式不正确")
+    budget=data.get("token_budget",0)
+    require(type(budget) is int and 0<=budget<=100000000,"用量上限须为非负整数，0 表示不限制")
+    requested=contracts.normalize(initial_requirements,requests=True)
     lead=node("plan","lead","方案与接口",goal,"拆分可独立交付的任务，明确接口与验收条件。",[],[])
     mode=data.get("mode","auto")
     require(mode in ("auto","manual") and len(set(roles))==len(roles),f"请选择 1 至 {len(WORKERS)} 个不同的专业岗位")
@@ -40,7 +68,10 @@ def draft(data):
                 workspace=data.get("workspace",""),mode=mode,board=text(data.get("board",""),120,True),platform=data.get("platform",""),secondary=data.get("secondary",[]),modules=data.get("modules",[]),references=data.get("references",[]),tools=data.get("tools",{}),
                 template=data.get("template",design.BUILTINS["delivery"]),tool_status=data.get("tool_status",[]),
                 **({"documents":data["documents"]} if "documents" in data else {}),
-                questions=[],decisions=[],incidents=[],rounds=0,token_usage={},**model_settings(data),
+                requirements=[],requested_requirements=requested,cases=[],requirements_strict=bool(initial_requirements),
+                token_budget=budget,permissions={},access_log=[],
+                delivery_strict=bool(any("target" in m for m in data.get("modules",[])) or data.get("target","auto") not in ("auto","source","")) ,
+                interfaces=[],questions=[],decisions=[],incidents=[],rounds=0,token_usage={},**model_settings(data),
                 skill_auto=bool(data.get("skill_auto",True)),skill_choices={},skill_installed={},
                 created=now(),updated=now(),status="planning",contract="",acceptance="",rev=0,events=[],nodes=[lead])
 
@@ -53,6 +84,9 @@ class Engine:
         self.execute=execute
         self.worker=sessions.execute
         self.tool_provider=lambda:{}
+        self._env_cache=None
+        self._summaries={}
+        self.max_parallel=min(MAX_PARALLEL,max(2,(os.cpu_count() or 4)//2))
         self.lock=threading.RLock()
         self.jobs={}
         self.trash={}
@@ -98,6 +132,8 @@ class Engine:
             current=copy.deepcopy(p) if p and (str(p["rev"])!=rev or not pid) else None
             if current:
                 for task in current["nodes"]:
+                    if any(k.lower().endswith(".cir") for k in task["paths"]):
+                        task["circuit_proposal"]=multisim.proposal(task)
                     task.pop("session",None)
                     if task.get("checkpoint"):
                         cache=task.pop("checkpoint")
@@ -105,15 +141,33 @@ class Engine:
                     if task.get("partial"):
                         task["batch_progress"]=batches.progress(task)
                         task.pop("partial")
+            pending=[]
             def summary(job):
                 item={k:job[k] for k in ("id","title","status","rev")}
                 item["stage"]=repair.stage(job)
                 if job.get("hold"):item["summary"]="待补充资料" if job["hold"]["kind"]=="input" else "等待构建核对" if job["hold"]["kind"]=="build" else "已暂停"
                 elif job["status"] in ("ready","changes"):
-                    item["summary"]=quality.inspect(job)["summary"]
+                    cache=self._summaries.get(job["id"])
+                    if cache and cache[0]==job["rev"]:item["summary"]=cache[1]
+                    else:pending.append((item,current if current and job["id"]==current["id"] else copy.deepcopy(job)))
+                elif job.get("budget_hold"):item["summary"]="预算已用完，已保留进度"
                 return item
-            return dict(quality=quality.inspect(current) if current else None,trash=[{k:m[k] for k in ("id","title","status","rev","trashed")} for m in sorted(self.trash.values(),key=lambda j:-j["trashed"])],
+            env=None
+            result=dict(quality=None,environment=env,trash=[{k:m[k] for k in ("id","title","status","rev","trashed")} for m in sorted(self.trash.values(),key=lambda j:-j["trashed"])],
                         projects=[summary(m) for m in items],project=current)
+
+        if current:result["quality"]=quality.inspect(current)
+        for item,snapshot in pending:
+            item["summary"]=(result["quality"] if snapshot is current else quality.inspect(snapshot))["summary"]
+            with self.lock:
+                if len(self._summaries)>300:self._summaries.clear()
+                self._summaries[item["id"]]=(item["rev"],item["summary"])
+        if current:
+            if not self._env_cache or time.monotonic()-self._env_cache[0]>12:
+                self._env_cache=(time.monotonic(),self.tool_provider())
+            result["environment"]=environment.preflight(current,self._env_cache[1])
+            result["usage_summary"]=usage_summary(current)
+        return result
 
     def prepare_skills(self,pid,rev,choices,auto,install,dispatch=False):
         with self.lock:
@@ -231,9 +285,25 @@ class Engine:
             names="、".join(n["title"] for n in workers if n["id"] in removed)
             p.setdefault("removed_scope",[]).extend(n["title"] for n in workers if n["id"] in removed)
             p["nodes"]=[p["nodes"][0],*keep,review]
+            dropped=[r for r in p.get("requirements",[]) if r["owner"] in removed]
+            if dropped:
+                p["requirements"]=[r for r in p["requirements"] if r not in dropped]
+                p.setdefault("contract_gaps",[]).extend(r for r in dropped if r["severity"]=="must")
+                p["cases"]=[r for r in p.get("cases",[]) if r["requirement"] in {x["id"] for x in p["requirements"]}]
+            p["interfaces"]=[r for r in p.get("interfaces",[]) if not removed.intersection((r["producer"],r["consumer"]))]
+            p.pop("permissions",None)
             if p.get("required_checks"):
                 p["required_checks"]={k:v for k,v in p["required_checks"].items()
                                       if any(probes.applicable(k,path) for t in keep for path in t["paths"])}
+                kept_paths={name for t in keep for name in t["paths"]}
+                for k,setting in list(p["required_checks"].items()):
+                    if isinstance(setting,list):
+                        kept=[path for path in setting if path in kept_paths]
+                        if kept:p["required_checks"][k]=kept
+                        else:p["required_checks"].pop(k)
+                if "multi" in p["required_checks"]:
+                    p["required_checks"]["multi"]={k:v for k,v in p["required_checks"]["multi"].items()
+                                                   if any(k in t["paths"] for t in keep)}
             p.pop("shared",None)
             p["requests"]=[r for r in p.get("requests",[]) if not removed.intersection((r["from_task"],r["to"]))]
             p["engineering_notes"]=[r for r in p.get("engineering_notes",[]) if r["task"] not in removed]
@@ -270,6 +340,7 @@ class Engine:
         tasks=[]
         remap={}
         original=source["nodes"]
+        if "_intake" in source:p["intake"]=copy.deepcopy(source["_intake"])
         for i,t in enumerate(original,1):
             key=f"T{i}"
             require(t["id"] not in remap and t["role"] in WORKERS,"包内任务编号重复或岗位不支持")
@@ -278,15 +349,26 @@ class Engine:
             deps=t.get("depends")
             if deps is None:deps=[m["id"] for m in original[:i-1]]
             require(isinstance(deps,list) and all(isinstance(k,str) and k in remap for k in deps),"包内任务依赖无效")
-            require(all(k.startswith(t["role"]+"/") for k in t["paths"]),"仅能接手按岗位目录分工的源码包")
+            require(all(k.startswith(t["role"]+"/") or k in p.get("intake",{}).get("digests",{}) for k in t["paths"]),"仅能接手按岗位目录分工的源码包")
             tasks.append(dict(id=key,role=t["role"],title=t["title"][:60] or ROLES[t["role"]][0]+"交付",
                               brief="延续已有代码，完成产品目标并修复审查遗漏。",check="核对接口及整机验收要求。",
-                              paths=t["paths"].copy(),depends=[remap[k] for k in deps]))
+                              paths=t["paths"].copy(),depends=[remap[k] for k in deps],module=t.get("module",""),
+                              subsystem=t.get("subsystem",""),stage=t.get("stage","")))
         require(tasks,"未找到专业任务")
-        repair.plan(p,tasks)
+        if not p.get("intake"):repair.plan(p,tasks)
         contract=source["contract"][:5600]+"\n本轮按新项目的交付目标完成整机集成。旧范围及旧记录只作为参考。"
         p["contract"],p["acceptance"],nodes=validate_plan(dict(tasks=tasks,contract=contract,
             acceptance=source["acceptance"][:2800]+"\n本轮须满足 "+quality.TARGETS[p["target"]]),p["roles"],restored=True)
+        import contracts
+        p["requirements"] = contracts.normalize([
+            dict(x,owner=remap.get(x.get("owner",""),"")) for x in source.get("requirements",[]) if isinstance(x,dict)
+        ],nodes)
+        p["interfaces"] = [dict(x,producer=remap.get(x.get("producer",""),""),consumer=remap.get(x.get("consumer",""),""))
+                           for x in source.get("interfaces",[]) if isinstance(x,dict) and x.get("producer") in remap and x.get("consumer") in remap]
+        p["requirements_strict"]=bool(p["requirements"])
+        p["interfaces"]=contracts.interfaces(p["interfaces"],nodes)
+        p["cases"]=contracts.cases(source.get("cases",[]),nodes,p["requirements"])
+        delivery.validate_modules(p,nodes)
         p["nodes"][0]["state"]="done"
         p["nodes"]+=nodes
         issues=source["quality"]["issues"]
@@ -313,6 +395,7 @@ class Engine:
             log(p,"plan","已建立独立修复副本，派工后重新集成与审查")
             self.save(p)
             self.jobs[p["id"]]=p
+            if p.get("intake"):self.snapshot(p)
         return p["id"]
 
     def set_documents(self,pid,rev,choices,library,save_copy):
@@ -352,22 +435,36 @@ class Engine:
             design.record(p,"lead","写入交付",str(err))
             log(p,"review","写入工作区失败，可重新保存 · "+str(err)[:150])
 
+    def checked_turn(self,ctx,unit,notify,token):
+        with self.lock:
+            current=self.jobs.get(ctx["id"],ctx)
+            if budget_exhausted(current):raise BudgetPause("已达项目 Token 预算，调整后可继续")
+        return self.execute(ctx,unit,notify,token)
+
     def route_improvement(self,ctx,notify,token):
         request=dict(id="coordinate",role="lead",issues=[],improvement=ctx["improvement"])
-        advice=self.execute(ctx,request,notify,token)
+        advice=self.checked_turn(ctx,request,notify,token)
         owners={n["id"] for n in ctx["nodes"] if n["paths"]}
         changes=[]
-        require(isinstance(advice["instructions"],list) and 1<=len(advice["instructions"])<=11,"架构师须指定优化任务")
+        require(isinstance(advice["instructions"],list) and 1<=len(advice["instructions"])<=MAX_TASKS,"架构师须指定优化任务")
         for item in advice["instructions"]:
             require(item["task"] in owners,"优化意见须对应已有任务")
             changes.append(dict(task=item["task"],reason="功能优化",fix=text(item["fix"],2000)))
         extra=repair.additions(ctx,advice.get("additions",[]))
         return changes,extra
 
-    def integrate(self,ctx,unit,notify,token):
+    def local_validation(self,ctx,notify,token):
         """Work on a snapshot outside the scheduler lock. Nothing is committed on cancel."""
         tools=self.check_tools(ctx)
+        ctx["toolchain"]=environment.chain(tools)
+        ctx["environment"]=environment.preflight(ctx,tools,probe=True)
         proof=verification.static(ctx)
+        proof["environment"]=ctx["environment"]
+        proof["toolchain"]=ctx["toolchain"]
+        files=quality.files_of(ctx)
+        contracts.inspect_interfaces(ctx,files,proof)
+        assurance.verify_benches(ctx,files,proof)
+        if "workspace" in ctx["environment"]["missing"]:proof["blocked"]="产品工作区缺失、只读或空间不足"
         if ctx.get("collaboration"):
             count=shared.audit(ctx)
             proof["checks"].insert(0,f"共享工程 V{ctx['share_seq']} · 已核对 {count} 个文件的内容与上游版本")
@@ -375,23 +472,36 @@ class Engine:
         except (OSError,ValueError) as e:proof["blocked"]="请核对本机仿真环境 · "+runner.short_error(str(e))
         probes.simulation(ctx,proof)
         probes.run(ctx,tools,token,notify,proof)
+        multisim.verify(ctx,tools,token,notify,proof)
+        import workbench
+        workbench.verify(ctx,tools,token,notify,proof)
+        assurance.compare(ctx,files,token,notify,proof)
         if proof.get("blocked"):proof["simulation_block"]=True
         require(not token.is_set(),"已停止")
         ctx["validation"]=proof
+        return proof
+
+    def integrate(self,ctx,unit,notify,token):
+        proof=self.local_validation(ctx,notify,token)
+        tools=self.check_tools(ctx)
+        with self.lock:
+            if budget_exhausted(self.jobs.get(ctx["id"],ctx)):raise BudgetPause("本机复验已结束，等待独立审查")
         notify("正在独立复审" if ctx.get("repair") else "正在独立审查")
-        out=batches.review(self.execute,ctx,unit,notify,token)
+        out=batches.review(self.checked_turn,ctx,unit,notify,token)
         try:
             result=validate_review(out,ctx["nodes"],design.guidance(ctx))
             need=text(out.get("needs",""),500,True)
             extra=repair.additions(ctx,out.get("additions",[]))
         except ValueError as err:
             raise ValueError("审查意见需要修正 · "+str(err)) from err
-        auto=repair.native_issues(ctx)
+        auto=repair.native_issues(ctx)+delivery.implementation_issues(ctx)
         if (not auto and not extra and result["passed"] and not need and not proof["issues"] and not proof.get("blocked")
-                and quality.target(ctx)=="flash" and not ctx.get("build")):
+                and quality.pending_builds(ctx,proof["revision"])):
             require(not token.is_set(),"已停止")
             try:
-                if ctx.get("run_tools"):verification.build(ctx,tools,token,notify,proof)
+                if ctx.get("run_tools"):
+                    for module in quality.pending_builds(ctx,proof["revision"]):
+                        verification.build(ctx,tools,token,notify,proof,module)
                 else:proof["blocked"]="可启用高云自动构建，或关联本轮位流与时序报告。"
             except (ValueError,OSError) as err:proof["blocked"]=runner.short_error(str(err))
         result["issues"].extend(proof["issues"]+auto)
@@ -412,10 +522,10 @@ class Engine:
                 notify("架构师正在协调跨模块修复")
                 unit=dict(role="lead",id="coordinate",issues=result["issues"])
                 try:
-                    advice=self.execute(ctx,unit,notify,token)
+                    advice=self.checked_turn(ctx,unit,notify,token)
                     owners={n["id"] for n in ctx["nodes"] if n["paths"]}
                     suggestions=[]
-                    for item in advice["instructions"][:11]:
+                    for item in advice["instructions"][:MAX_TASKS]:
                         require(item["task"] in owners,"协调意见引用未知任务")
                         suggestions.append(dict(task=item["task"],reason="架构师协调",fix=text(item["fix"],1800)))
                     extra=repair.additions(ctx,out.get("additions",[])+advice.get("additions",[]))
@@ -432,10 +542,14 @@ class Engine:
         value,proof,extra,need=review
         n["result"]=value
         p["validation"]=proof
+        p["toolchain"]=proof.get("toolchain",{})
+        p["test_baseline"]=proof.get("test_baseline",p.get("test_baseline",{}))
         p.pop("phase",None)
         p.pop("hold",None)
         p.pop("build_candidate",None)
+        p.pop("build_candidates",None)
         if "candidate" in proof:p["build_candidate"]=proof.pop("candidate")
+        if "candidates" in proof:p["build_candidates"]=proof.pop("candidates")
         p["status"]="ready" if value["passed"] else "changes"
         for issue in value["issues"]:
             role=next(x["role"] for x in p["nodes"] if x["id"]==issue["task"])
@@ -444,8 +558,10 @@ class Engine:
         if value["issues"]:
             self.repair_project(p,extra,need)
         elif proof.get("blocked") or not quality.inspect(p)["can_accept"]:
-            p["hold"]=dict(kind="build" if not proof.get("blocked") or quality.target(p)=="flash" and not proof.get("simulation_block") else "tool",
-                           message=proof.get("blocked") or "请核对本轮构建结果。")
+            q=quality.inspect(p)
+            wait_gowin=quality.pending_builds(p,proof["revision"]) and not proof.get("simulation_block")
+            p["hold"]=dict(kind="build" if wait_gowin else "tool" if proof.get("blocked") else "evidence",
+                           message=proof.get("blocked") or "待补齐 · "+"、".join(q["missing"])[:550])
             if p.get("workspace") and p["hold"]["kind"]=="build":
                 from integrations import publish
                 try:p["build_input"]=publish(p)
@@ -481,7 +597,7 @@ class Engine:
             task=next(n for n in p["nodes"] if n["id"]==key)
             if task["role"]=="fpga":
                 for path in missing:
-                    if len(task["paths"])+len(extra.get(key,[]))>=10:break
+                    if len(task["paths"])+len(extra.get(key,[]))>=MAX_PATHS:break
                     if path not in extra.get(key,[]):extra.setdefault(key,[]).append(path)
         targets.update(extra)
         if not targets:targets={"review"}
@@ -515,6 +631,41 @@ class Engine:
             p=self.jobs[pid]
             status=p["status"]
             items={n["id"]:n for n in p["nodes"]}
+            if op in ("budget","grant","revoke","evidence","save_answers"):
+                require(data.get("rev")==p["rev"] and status not in ("planning","working","stopping","done"),"请等待本轮结束并刷新")
+                candidate=copy.deepcopy(p)
+                if op=="budget":
+                    limit=data["token_budget"]
+                    require(type(limit) is int and 0<=limit<=100000000,"请设置有效的 Token 预算")
+                    candidate["token_budget"]=limit
+                    candidate.pop("budget_hold",None)
+                    msg="项目 Token 预算已更新"
+                elif op=="grant":
+                    require(data.get("confirmed") is True,"请核对授权范围")
+                    assurance.grant(candidate,data["operation"],data.get("identity",""),data.get("minutes",60))
+                    msg="已记录限时授权"
+                elif op=="revoke":
+                    candidate["permissions"]={}
+                    assurance.audit(candidate,"all","撤销全部")
+                    msg="已撤销项目操作权限"
+                elif op=="save_answers":
+                    require(status=="clarifying" and isinstance(data["notes"],dict),"当前没有待答问题")
+                    candidate["answer_draft"]={str(i):text(data["notes"].get(str(i),""),2000,True) for i in range(len(p["questions"]))}
+                    msg="已保存追问草稿"
+                else:
+                    delivery.attach(candidate,data)
+                    assurance.audit(candidate,"evidence","关联实测记录")
+                    msg="已关联本轮证据"
+                    if candidate.get("hold",{}).get("kind")=="evidence":
+                        candidate.pop("hold")
+                        missing=quality.inspect(candidate)["missing"]
+                        if missing:candidate["hold"]=dict(kind="evidence",message="仍需核对 · "+"、".join(missing)[:550])
+                    self.publish_passed(candidate)
+                log(candidate,"",msg)
+                self.save(candidate)
+                p.clear()
+                p.update(candidate)
+                return
             if op=="models":
                 require(data.get("rev")==p["rev"],"项目已更新，请重新核对模型")
                 require(status!="done","已验收项目的模型设置已锁定")
@@ -542,6 +693,7 @@ class Engine:
             elif op=="answer":
                 candidate=copy.deepcopy(p)
                 images=design.answer(candidate,data)
+                candidate.pop("answer_draft",None)
                 log(candidate,"plan","已保存需求答复，架构师继续规划")
                 if images:
                     require(self.store,"图片答复请使用桌面版")
@@ -578,10 +730,14 @@ class Engine:
                 candidate=copy.deepcopy(p)
                 notes=data.get("notes",{})
                 require(isinstance(notes,dict),"备注格式错误")
-                edits=[(n,text(notes.get(n["id"],""),1200,True)) for n in candidate["nodes"] if n["paths"]]
+                edits=[(n,text(notes.get(n["id"],n.get("note","")),1200,True)) for n in candidate["nodes"] if n["paths"]]
                 edges=shared.dependencies(candidate,data.get("dependencies") or {})
                 changed={n["id"] for n,v in edits if n["state"]=="done" and (n["note"]!=v or edges[n["id"]]!=n["depends"])}
                 shared.update_edges(candidate,edges)
+                contracts.interfaces(candidate.get("interfaces",[]),candidate["nodes"])
+                if data.get("runtime") is True:
+                    require(data.get("confirmed_runtime") is True,"运行工程前请确认入口及本机权限")
+                    assurance.grant(candidate,"runtime",minutes=120)
                 if changed:repair.invalidate(candidate,changed,[])
                 for n,v in edits: n["note"]=v
                 checks=probes.policy(candidate,data.get("required_checks") or {})
@@ -603,7 +759,8 @@ class Engine:
                 n=items["plan"]
                 n["previous"]={"contract":p["contract"],"acceptance":p["acceptance"],"tasks":[{k:m[k] for k in ("id","role","title","brief","paths","depends","check")} for m in p["nodes"] if m["paths"]]}
                 n.update(state="pending",note=note,result=None)
-                p.update(nodes=[n],status="planning",contract="",acceptance="")
+                p.update(nodes=[n],status="planning",contract="",acceptance="",requirements=[],interfaces=[],cases=[],permissions={})
+                for field in ("test_baseline","vendor_outputs","observations","toolchain","contract_gaps"):p.pop(field,None)
                 for k in ("shared","requests","engineering_notes","request_base","interface_help","collaboration","required_checks"):p.pop(k,None)
                 p.update(skill_choices={},skill_installed={})
                 p.pop("removed_scope",None)
@@ -656,10 +813,16 @@ class Engine:
                 self.repair_project(p,p.get("hold",{}).get("extra"),note=note,restart=True)
             elif op=="attach_build":
                 build=quality.attach(p,data)
-                p["build"]=build
-                if p.get("hold",{}).get("kind")=="build":p.pop("hold")
+                if len(quality.flash_modules(p))==1:p["build"]=build
+                else:p.setdefault("builds",{})[build["module"]]=build
+                p.get("build_candidates",{}).pop(build["module"],None)
+                if p.get("hold",{}).get("kind") in ("build","evidence"):p.pop("hold")
+                if remaining:=quality.pending_builds(p):
+                    p["hold"]=dict(kind="build",message="还需关联位流和时序 · "+"、".join(m["name"] for m in remaining))
+                if not quality.inspect(p)["can_accept"] and not p.get("hold"):
+                    p["hold"]=dict(kind="evidence",message="仍需核对 · "+"、".join(quality.inspect(p)["missing"])[:550])
                 p.pop("build_candidate",None)
-                p.pop("build_input",None)
+                if not remaining:p.pop("build_input",None)
                 p.pop("delivery",None)
                 log(p,"","已关联人工核对的本轮位流和时序报告，未验证实机")
                 self.publish_passed(p)
@@ -667,7 +830,13 @@ class Engine:
                 require(status=="ready" and data.get("rev")==p["rev"],"只有审查通过的当前版本可以验收")
                 checks=quality.inspect(p)
                 require(checks["can_accept"],"交付未达标 · "+checks["summary"]+" "+"、".join(checks["missing"]))
-                quality.artifact_files(p)
+                try:quality.artifact_files(p)
+                except (OSError,ValueError) as err:
+                    if p.get("required_checks"):
+                        p["hold"]=dict(kind="tool",message="交付文件已变化，请重新检查。"+runner.short_error(str(err)))
+                        log(p,"review",p["hold"]["message"])
+                        self.save(p)
+                    raise
                 p["status"]="done"
                 log(p,"","已由用户确认验收 · "+checks["target"])
             else: raise ValueError("未知操作")
@@ -687,6 +856,13 @@ class Engine:
             if p["status"] not in ("planning","working"): continue
             done={m["id"] for m in p["nodes"] if m["state"]=="done"}
             ready=[m for m in p["nodes"] if m["state"]=="pending" and (pid,m["id"]) not in self.active and set(m["depends"])<=done]
+            if budget_exhausted(p):
+                ready=[n for n in ready if local_only(p,n["id"])]
+                if not running and not ready:
+                    p.update(status="paused",budget_hold=True)
+                    log(p,"","已达 Token 预算，调整额度后可继续，已完成成果保留")
+                    self.save(p)
+                if not ready:continue
             if not running and not ready and any(n["state"]=="failed" for n in p["nodes"]):
                 p["status"]="failed"
                 log(p,"","部分任务失败，已保留成功的成果")
@@ -694,22 +870,28 @@ class Engine:
                 continue
             if self.managed:continue  # Rosette desktop uses the .NET scheduler.
             for n in ready:
-                if running>=p["limit"] or len(self.active)>=3: break
+                if running>=p["limit"] or len(self.active)>=self.capacity(): break
                 self.start_task(p,n)
                 running+=1
 
     def start_task(self,p,n):
         model=runner.task_model(p,n)
         n.update(state="active",error="",attempt=n["attempt"]+1,started=now(),finished=None,requested_model=model,requested_effort=runner.task_effort(p,n))
-        log(p,n["id"],f"{ROLES[n['role']][0]}开始工作 · 第 {n['attempt']} 次 · 模型 {model or '跟随本机 Codex'} · 思考 {n['requested_effort'] or '跟随本机'}")
+        if budget_exhausted(p):log(p,n["id"],"额度已用完，仅运行已获授权的本机复验")
+        else:log(p,n["id"],f"{ROLES[n['role']][0]}开始工作 · 第 {n['attempt']} 次 · 模型 {model or '跟随本机 Codex'} · 思考 {n['requested_effort'] or '跟随本机'}")
         self.save(p)
         token=threading.Event()
         self.active[p["id"],n["id"]]=token
         threading.Thread(target=self.run,args=(p,n,token),daemon=True).start()
 
+    def capacity(self):
+        # Preserve the default of three global slots until the user requests more.
+        requested=max((p["limit"] for p in self.jobs.values() if p["status"] in ("working","planning")),default=1)
+        return min(self.max_parallel,max(3,requested))
+
     def queue(self):
         with self.lock:
-            return [dict(id=p["id"],limit=p["limit"],status=p["status"],nodes=[
+            return [dict(id=p["id"],limit=p["limit"],capacity=self.capacity(),status=p["status"],nodes=[
                 dict(id=n["id"],state=n["state"],depends=n["depends"]) for n in p["nodes"]])
                 for p in self.jobs.values() if p["status"] in ("planning","working","stopping")]
 
@@ -717,7 +899,7 @@ class Engine:
         with self.lock:
             p=self.jobs.get(pid)
             if self.closing or not p or p["status"] not in ("planning","working"):return False
-            if len(self.active)>=3 or sum(k[0]==pid for k in self.active)>=p["limit"]:return False
+            if (budget_exhausted(p) and not local_only(p,key)) or len(self.active)>=self.capacity() or sum(k[0]==pid for k in self.active)>=p["limit"]:return False
             n=next((t for t in p["nodes"] if t["id"]==key),None)
             done={m["id"] for m in p["nodes"] if m["state"]=="done"}
             if not n or (pid,key) in self.active or n["state"]!="pending" or not set(n["depends"])<=done:return False
@@ -736,7 +918,7 @@ class Engine:
             with self.lock:
                 if token.is_set():return
                 n["session"]=session
-                if usage:log(p,key,usage.add_to(p))
+                if usage:log(p,key,add_usage(p,n,usage))
                 self.save(p)
         def checkpoint(state):
             with self.lock:
@@ -747,11 +929,11 @@ class Engine:
         def notify(msg):
             with self.lock:
                 if isinstance(msg,runner.TurnUsage):
-                    msg=msg.add_to(p)
+                    msg=add_usage(p,n,msg)
                 if not token.is_set():
                     if key=="review":
-                        if msg.startswith("正在运行整套"):p["phase"]="simulating"
-                        elif msg.startswith("正在进行高云"):p["phase"]="building"
+                        if msg.startswith(("正在运行整套","Multisim ·")):p["phase"]="simulating"
+                        elif msg.startswith(("正在进行高云","Vivado 综合","生成工程并编译固件")):p["phase"]="building"
                         elif msg.startswith("架构师正在协调"):p["phase"]="coordinating"
                         elif msg.startswith("正在独立"):p.pop("phase",None)
                     log(p,key,msg)
@@ -761,6 +943,7 @@ class Engine:
         receipt=None
         request=None
         clarification=None
+        exhausted=False
         try:
             with self.lock:
                 ctx=copy.deepcopy(p)
@@ -783,20 +966,25 @@ class Engine:
                 unit["_xsim"]="viv" in tools
                 with tempfile.TemporaryDirectory(prefix="Rosette-"+key+"-") as folder:
                     desk=shared.Copy(ctx,unit,folder,checkpoint,notify,token,tools)
+                    def budget_guard():
+                        with self.lock:
+                            if budget_exhausted(p):raise BudgetPause("已达用量上限")
+                    budget_guard()
+                    desk.budget_guard=budget_guard
                     report=self.worker(desk,remember)
                     validating=True
                     out,receipt=desk.finish(report)
                     if receipt is None:
-                        try:request=shared.dialogue(ctx,unit,out,self.execute,notify,token)
+                        try:request=shared.dialogue(ctx,unit,out,self.checked_turn,notify,token)
                         except shared.RoundLimit as err:
                             clarification=str(err)
                             validating=False
                             raise
-            else:out=self.execute(ctx,unit,notify,token)
+            else:out=self.checked_turn(ctx,unit,notify,token)
             validating=True
             queries=design.questions(out) if key=="plan" else []
             if queries:
-                require(ctx.get("rounds",0)<2 and out.get("tasks")==[],"追问与分工不能同时提交，或超出两轮追问")
+                require(ctx.get("rounds",0)<MAX_QUESTIONS and out.get("tasks")==[],"追问与分工不能同时提交，或超出五轮追问")
             elif key=="plan":
                 if ctx.get("workspace"):
                     for task in out["tasks"]:
@@ -804,12 +992,26 @@ class Engine:
                         task["paths"]=[x if x.startswith(prefix) else prefix+x for x in task["paths"]]
                 repair.plan(ctx,out["tasks"])
                 value=validate_plan(out,ctx["roles"])
+                delivery.validate_modules(ctx,value[2])
+                requirements,interfaces=validate_contracts(out,value[2])
+                cases=contracts.cases(out.get("cases",[]),value[2],requirements)
+                if "requirements" in out:require(any(r["severity"]=="must" for r in requirements),"缺少必需验收项")
+                for requested in ctx.get("requested_requirements",[]):
+                    matched=next((r for r in requirements if r["id"]==requested["id"]),None)
+                    require(matched and all(matched[k]==requested[k] for k in ("title","severity","kind","acceptance","method")),
+                            "用户指定的验收要求不能删除或降低 · "+requested["id"])
+                if multisim.requested(ctx):
+                    require(any(path.lower().endswith(".cir") for t in value[2] for path in t["paths"]),
+                            "指定了 Multisim，请分配 .cir 网表并在任务 check 中列出测量条件")
                 if quality.gowin(ctx):
                     require(not any(k.lower().endswith((".fs",".hex")) for t in value[2] for k in t["paths"]),"位流只能由工程工具生成，禁止分派为文本文件")
                 if ctx.get("mode")=="manual":
                     require({m["role"] for m in value[2][:-1]}==set(ctx["roles"]),"架构师未覆盖所有指定岗位，已停止派工。请重试。")
             elif key!="review" and request is None:value,partial=batches.collect(out,unit)
             failure=None
+        except BudgetPause:
+            failure=None
+            exhausted=True
         except Exception as e:
             if isinstance(e,(KeyError,IndexError,TypeError,AttributeError)):
                 failure="返回字段不符合项目约定，请重试或简化目标"
@@ -818,6 +1020,20 @@ class Engine:
             self.active.pop((p["id"],key),None)
             n["finished"]=now()
             if key=="review":p.pop("phase",None)
+            if exhausted and not token.is_set():
+                n.update(state="pending",error="",result=None)
+                if key=="review" and ctx.get("validation") and not ctx.get("improvement"):
+                    proof=ctx["validation"]
+                    proof["local_only"]=True
+                    p.update(validation=proof,toolchain=ctx.get("toolchain",{}),test_baseline=proof.get("test_baseline",{}))
+                    log(p,key,f"本机复验已记录 · {len(proof['checks'])} 项记录，{len(proof['issues'])} 项问题，在线终审未完成")
+                self.save(p)
+                if key=="review":
+                    p.update(budget_hold=True,status="paused")
+                    log(p,key,"已达到用量上限，未继续调用模型")
+                    self.save(p)
+                self.pump()
+                return
             if not token.is_set() and clarification:p["interface_help"]=clarification
             if not token.is_set() and not failure and receipt is not None:
                 try:shared.commit(p,n,value,receipt)
@@ -870,6 +1086,9 @@ class Engine:
                 n.pop("review_notes",None)
                 if key=="plan":
                     p["contract"],p["acceptance"],others=value
+                    p["requirements"],p["interfaces"]=requirements,interfaces
+                    p["requirements_strict"]=bool(requirements)
+                    p["cases"]=cases
                     for task,raw in zip(others,out["tasks"]):
                         task["skill_hints"]=skillhub.valid_hints(raw.get("skills",[]),task["role"])
                     p["nodes"]=[n]+others
@@ -918,8 +1137,13 @@ class Engine:
                 for f in n["result"]["files"]:
                     z.writestr("deliverables/"+f["path"],f["content"].encode("utf-8"))
             from integrations import manifest
-            z.writestr(".rosette-report.json",json.dumps(manifest(p),ensure_ascii=False,indent=2))
-            for path,raw in quality.artifact_files(p).items():z.writestr(path,raw)
+            artifacts=quality.artifact_files(p)
+            info=manifest(p)
+            info["outputs"]={path:delivery.sha(raw) for path,raw in artifacts.items()}
+            z.writestr(".rosette-report.json",json.dumps(info,ensure_ascii=False,indent=2))
+            for path,raw in artifacts.items():z.writestr(path,raw)
             for path,body in design.outputs(p).items():
                 z.writestr(path,body.encode("utf-8"))
-        return data.getvalue()
+        raw=data.getvalue()
+        assurance.verify_bundle(p,raw)
+        return raw
