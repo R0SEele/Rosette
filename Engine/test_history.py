@@ -8,7 +8,7 @@ class History(unittest.TestCase):
     def setUp(self):
         temp=tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.folder=Path(temp.name)
+        self.folder=Path(temp.name).resolve(strict=True)
         self.ws=self.folder/"中文 work"
         self.ws.mkdir()
         self.store=storage.Store(self.folder/"data")

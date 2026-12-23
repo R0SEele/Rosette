@@ -34,7 +34,8 @@ class Firmware(unittest.TestCase):
     def test_keil_adapter_delivers_axf_in_the_declared_manifest_order(self):
         source='{"part":"STM32F103C8Tx","app":"void app_init(void){} void app_loop(void){}"}'
         with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp)
+            # The workbench passes a canonical directory, even with an 8.3 TEMP path.
+            root=Path(tmp).resolve(strict=True)
             def cube(mx,folder,part,name,**kwargs):
                 board=folder/"Board"
                 (board/"MDK-ARM").mkdir(parents=True)

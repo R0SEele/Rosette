@@ -101,6 +101,13 @@ class NativeStorageTests(unittest.TestCase):
         self.assertFalse(self.engine.dispatch(key,"T1"))
         self.assertEqual(p["status"],"paused")
     def test_parallel_limits_and_duplicate_dispatch(self):
+        # With spare host capacity the default global limit is three.
+        self.engine.max_parallel=4
+        self.check_parallel_dispatch([True,True,False],3)
+    def test_parallel_limits_on_small_host(self):
+        self.engine.max_parallel=2
+        self.check_parallel_dispatch([True,False,False],2)
+    def check_parallel_dispatch(self,expected,slots):
         events=threading.Event()
         def blocked(*args):
             events.wait(3)
@@ -116,8 +123,8 @@ class NativeStorageTests(unittest.TestCase):
             self.assertFalse(self.engine.dispatch(key,"T2"))
             self.assertFalse(self.engine.dispatch(key,"T3"))
             keys=[self.engine.create(dict(goal="more")) for i in range(3)]
-            self.assertEqual([self.engine.dispatch(k,"plan") for k in keys],[True,True,False])
-            self.assertEqual(len(self.engine.active),3)
+            self.assertEqual([self.engine.dispatch(k,"plan") for k in keys],expected)
+            self.assertEqual(len(self.engine.active),slots)
         finally:events.set()
         self.wait_done()
         self.assertFalse(self.engine.dispatch(key,"T2"))
